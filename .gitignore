@@ -1,0 +1,10 @@
+.build/
+dist/
+.DS_Store
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.log
+*.keychain*
+.local/

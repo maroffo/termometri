@@ -1,0 +1,173 @@
+# Termometri
+
+Piccola app nativa per macOS che legge i termometri Bluetooth Xiaomi
+LYWSD03MMC e mostra le misure nella barra dei menu.
+
+- Temperatura, umidità, tensione della batteria e data dell’ultima lettura.
+- Ricerca dei sensori per 60 secondi, con aggiornamento ogni 15 minuti.
+- Nomi personalizzati e distinzione tra sensori interni ed esterni.
+- Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
+- Storico locale in SQLite, conservato tra un avvio e l’altro.
+- Condivisione opzionale di un sensore esterno con PWSweather.
+
+L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth e
+SQLite di macOS, senza dipendenze esterne.
+
+## Requisiti
+
+- macOS 13 o successivo, su Apple Silicon o Intel.
+- Bluetooth attivo e sensori raggiungibili dal Mac.
+- Swift 6 o successivo e Command Line Tools di Xcode per compilare la versione della propria architettura.
+  Per il pacchetto universale serve una toolchain con le librerie per entrambe
+  le architetture; lo script preferisce Xcode completo, quando disponibile.
+
+Il protocollo è stato verificato su LYWSD03MMC con hardware B1.4 e firmware
+originale 2.1.1_0159. La compatibilità con altre revisioni non è garantita.
+Non serve modificare il firmware per questa configurazione. Altri modelli e lo
+storico memorizzato direttamente nel sensore non sono gestiti.
+
+## Compilazione e avvio
+
+```sh
+git clone https://github.com/maroffo/termometri.git
+cd termometri
+zsh build.sh
+open dist/Termometri.app
+```
+
+Consenti l’accesso Bluetooth quando macOS lo richiede. Fai clic sull’icona del
+termometro nella barra dei menu per vedere le letture. L’app non appare nel Dock.
+Puoi trascinare `dist/Termometri.app` nella cartella Applicazioni.
+
+Per generare un archivio universale Intel e Apple Silicon:
+
+```sh
+zsh package-universal.sh
+```
+
+Il risultato è `dist/Termometri-universal.zip`. Per installarlo su un altro Mac,
+estrai l’archivio, copia l’app in Applicazioni e aprila. Al primo avvio dovrai
+consentire il Bluetooth e configurare i sensori e l’eventuale condivisione.
+La firma è locale (ad hoc); l’app non è notarizzata con un certificato Developer ID.
+
+Dopo una ricompilazione, chiudi l’eventuale versione aperta con Esci e riapri
+l’app aggiornata. Non vengono installati avvii automatici né modificate le
+impostazioni di sospensione del Mac.
+
+## Letture e grafici
+
+L’app effettua una scansione di 60 secondi all’avvio e ogni 15 minuti.
+Legge i sensori uno alla volta e si disconnette dopo ciascuna lettura.
+Il pannello mostra l’ora del prossimo controllo. Aggiorna avvia un controllo
+manuale e fa ripartire da quel momento l’intervallo di 15 minuti.
+
+Seleziona un termometro per assegnargli un nome e aprire i grafici.
+Salvare un nome vuoto ripristina quello originale. Ogni sensore mantiene anche
+un identificativo breve. I problemi di connessione sono indicati per sensore;
+dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
+
+| Periodo | Dati visualizzati |
+| --- | --- |
+| 24 ore | Singole letture |
+| 30 giorni | Medie orarie |
+| 12 mesi | Medie giornaliere |
+
+I grafici mostrano temperatura, umidità e tensione della batteria, insieme al
+numero di letture effettive. Le linee si interrompono durante le assenze
+prolungate di letture. Lo storico inizia dai dati raccolti dall’app e recupera
+le ultime misure delle versioni precedenti, se presenti, senza duplicarle.
+
+La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
+è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver
+registrato durante le assenze. Aprire il dettaglio, cambiare periodo e rinominare
+non avviano nuove connessioni Bluetooth.
+
+La batteria è indicata in volt, con grafico e variazione nel periodo selezionato.
+Non viene convertita in una percentuale stimata o in giorni di autonomia.
+L’effetto dell’intervallo di lettura sull’autonomia reale non è stato misurato.
+
+## PWSweather
+
+La condivisione è inizialmente disattivata. Per attivarla:
+
+1. Crea una stazione su [PWSweather](https://www.pwsweather.com/), scegliendo
+   consapevolmente la posizione pubblica, e recupera la sua chiave API.
+2. Nel dettaglio del termometro imposta Posizione su Esterno.
+3. Inserisci identificativo della stazione e chiave API, poi premi Salva e abilita.
+
+Si condivide un solo sensore di riferimento. Selezionarne un altro sostituisce
+il precedente. Gli invii iniziano dalla prossima nuova lettura e includono
+temperatura, umidità, data UTC, identificativo della stazione e versione del software.
+La temperatura viene convertita in Fahrenheit per il protocollo di invio.
+Nomi personali, identificativi Bluetooth, batteria e storico locale non vengono inviati.
+
+Non ci sono letture Bluetooth aggiuntive, invii retroattivi o tentativi automatici
+ripetuti. In caso di errore si riprova con la successiva nuova lettura.
+Il pannello mostra gli errori e l’ora dell’ultima ricezione confermata;
+una risposta HTTP 200 da sola non viene considerata una conferma.
+
+Disattiva condivisione annulla l’eventuale invio pendente. Impostare il sensore
+come Interno disattiva automaticamente la sua condivisione. I dati già trasmessi
+non possono essere ritirati annullando la richiesta. Per spostare la raccolta
+su un altro Mac, verifica prima le sue letture e poi disattiva la condivisione
+sul precedente, per evitare invii concorrenti alla stessa stazione.
+
+La chiave viene salvata nel Portachiavi del Mac, con un elemento distinto per
+stazione. Il campo rimane vuoto: puoi lasciare vuota la chiave per riutilizzare
+quella già salvata. Disattivare la condivisione conserva la chiave per una futura
+riattivazione.
+
+L’invio usa HTTPS e una sessione senza cache, cookie o credenziali HTTP persistenti.
+Il protocollo trasporta la chiave nella URL: l’app non la scrive nei log e blocca
+i reindirizzamenti. Endpoint: `https://pwsupdate.pwsweather.com/api/v1/submitwx`.
+L’idoneità al [piano Contributor](https://www.pwsweather.com/contributor-plan/)
+e i controlli di qualità dipendono da PWSweather.
+
+## Dati locali
+
+Le ultime misure, i nomi, la posizione Interno/Esterno e la configurazione
+PWSweather priva della chiave API si trovano nelle preferenze `local.max.Termometri`.
+La chiave resta nel servizio Portachiavi `local.max.Termometri.pwsweather`.
+Questi identificativi sono mantenuti per compatibilità con i dati già salvati.
+
+Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
+
+```text
+~/Library/Application Support/Termometri/history.sqlite
+```
+
+SQLite può creare anche `history.sqlite-wal` e `history.sqlite-shm`.
+Per un backup manuale, chiudi l’app e copia la cartella Termometri completa.
+Un errore nell’apertura o nel salvataggio viene segnalato nel pannello;
+il database esistente non viene sostituito o cancellato.
+
+## Test
+
+```sh
+zsh test.sh
+```
+
+Lo script compila l’app, esegue 21 test, controlla Info.plist e verifica la firma locale.
+I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
+persistenza SQLite, confini delle date, medie, vuoti nei grafici e condivisione PWSweather.
+Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
+il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
+né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
+Non sono richiesti XCTest o pacchetti esterni.
+
+Per verificare l’hardware, chiudi l’app Xiaomi, apri Termometri e attendi 60 secondi.
+Confronta sensori e misure con i display fisici. Controlla anche il messaggio
+con Bluetooth spento e la ripresa della ricerca dopo la riaccensione.
+Un invio reale a PWSweather richiede una stazione, una chiave valida e attivazione
+esplicita nell’app.
+
+## Riferimenti
+
+- [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)
+- [Core Bluetooth](https://developer.apple.com/documentation/corebluetooth)
+- [Protocollo LYWSD03MMC](https://github.com/JsBergbau/MiTemperature2)
+- [Protocollo PWSweather](https://github.com/barneyonline/pwsweatherupload/blob/main/PWSweather-API_string_2020.txt)
+
+## Licenza
+
+[MIT](LICENSE), copyright 2026 maroffo.

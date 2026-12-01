@@ -1,0 +1,302 @@
+import Combine
+import CoreBluetooth
+import Foundation
+import OSLog
+import ThermometerCore
+
+@MainActor
+// Core Bluetooth delivers both delegates on the central manager's .main queue.
+final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
+    enum BluetoothState {
+        case starting, ready, poweredOff, unauthorized, unsupported
+
+        var message: String {
+            switch self {
+            case .starting: return "Avvio del Bluetooth…"
+            case .ready: return "Controllo automatico ogni 15 minuti"
+            case .poweredOff: return "Attiva il Bluetooth del Mac."
+            case .unauthorized: return "Consenti il Bluetooth in Impostazioni di Sistema > Privacy e sicurezza > Bluetooth."
+            case .unsupported: return "Bluetooth non disponibile in questa sessione."
+            }
+        }
+    }
+
+    @Published private(set) var sensors: [SensorSnapshot] = []
+    @Published private(set) var bluetoothState: BluetoothState = .starting
+    @Published private(set) var isScanning = false
+    @Published private(set) var activeSensorID: UUID?
+    @Published private(set) var errors: [UUID: String] = [:]
+    @Published private(set) var seenThisScan = Set<UUID>()
+    @Published private(set) var nextRefreshAt: Date?
+    @Published private(set) var storageError: String?
+    let sharing = PWSSharing()
+
+    private var central: CBCentralManager!
+    private var peripherals: [UUID: CBPeripheral] = [:]
+    private var queue = ReadQueue()
+    private var isFinishing = false
+    private var scanTimer: Timer?
+    private var refreshTimer: Timer?
+    private var readTimer: Timer?
+    private var disconnectTimer: Timer?
+    private var historyStore: HistoryStore?
+    private let logger = Logger(subsystem: "local.max.Termometri", category: "Bluetooth")
+    private let cacheKey = "thermometers.v1"
+    private let serviceID = CBUUID(string: "EBE0CCB0-7A0A-4B0C-8A1A-6FF2997DA3A6")
+    private let measurementID = CBUUID(string: "EBE0CCC1-7A0A-4B0C-8A1A-6FF2997DA3A6")
+
+    var canRefresh: Bool {
+        bluetoothState == .ready && !isScanning && activeSensorID == nil
+    }
+
+    override init() {
+        super.init()
+        if let data = UserDefaults.standard.data(forKey: cacheKey),
+           let cached = try? JSONDecoder().decode([SensorSnapshot].self, from: data) {
+            sensors = cached.sorted { $0.id.uuidString < $1.id.uuidString }
+        }
+        do {
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+                .appendingPathComponent("Termometri", isDirectory: true)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            let store = try HistoryStore(url: support.appendingPathComponent("history.sqlite"))
+            // Preserve the last real measurements from the earlier app version.
+            for sensor in sensors {
+                if let measurement = sensor.measurement { try store.record(measurement, for: sensor.id) }
+            }
+            historyStore = store
+        } catch {
+            storageError = "Storico non disponibile. Le letture correnti restano visibili."
+            logger.error("Apertura dello storico non riuscita: \(String(describing: error), privacy: .public)")
+        }
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func renameSensor(_ id: UUID, to name: String) {
+        guard let index = sensors.firstIndex(where: { $0.id == id }) else { return }
+        sensors[index].rename(name)
+        saveSnapshots()
+    }
+
+    func setPlacement(_ id: UUID, to placement: SensorPlacement) {
+        guard let index = sensors.firstIndex(where: { $0.id == id }) else { return }
+        if placement == .indoor, sharing.configuration.sensorID == id { sharing.disable() }
+        sensors[index].placement = placement
+        saveSnapshots()
+    }
+
+    func history(for id: UUID, period: HistoryPeriod, now: Date) throws -> [HistoryPoint] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.points(for: id, period: period, now: now)
+    }
+
+    private func saveSnapshots() {
+        if let encoded = try? JSONEncoder().encode(sensors) {
+            UserDefaults.standard.set(encoded, forKey: cacheKey)
+        }
+    }
+
+    func refresh() {
+        guard canRefresh else { return }
+        refreshTimer?.invalidate()
+        nextRefreshAt = Date().addingTimeInterval(SamplingPolicy.refreshInterval)
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: SamplingPolicy.refreshInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        queue = ReadQueue()
+        seenThisScan.removeAll()
+        isScanning = true
+        // Repeated advertisements also let us see names omitted in the first packet.
+        central.scanForPeripherals(
+            withServices: nil,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+        )
+        logger.notice("Scansione Bluetooth avviata, durata 60 secondi.")
+        scanTimer?.invalidate()
+        scanTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.endScan() }
+        }
+    }
+
+    private func endScan() {
+        central.stopScan()
+        isScanning = false
+        for sensor in sensors where !seenThisScan.contains(sensor.id) {
+            errors[sensor.id] = "Non rilevato nell’ultima scansione."
+        }
+        logger.notice("Scansione Bluetooth completata.")
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state != .poweredOn {
+            scanTimer?.invalidate()
+            readTimer?.invalidate()
+            disconnectTimer?.invalidate()
+            refreshTimer?.invalidate()
+            nextRefreshAt = nil
+            if let id = activeSensorID, let peripheral = peripherals[id] {
+                central.cancelPeripheralConnection(peripheral)
+            }
+            queue = ReadQueue()
+            activeSensorID = nil
+            isFinishing = false
+            isScanning = false
+        }
+        switch central.state {
+        case .poweredOn:
+            bluetoothState = .ready
+            refresh()
+        case .poweredOff: bluetoothState = .poweredOff
+        case .unauthorized: bluetoothState = .unauthorized
+        case .unsupported: bluetoothState = .unsupported
+        default: bluetoothState = .starting
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard isScanning else { return }
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        let services = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        guard name.uppercased().hasPrefix("LYWSD03MMC") || services.contains(serviceID) else { return }
+
+        let id = peripheral.identifier
+        peripherals[id] = peripheral
+        if !seenThisScan.contains(id) {
+            seenThisScan.insert(id)
+            errors[id] = nil
+        }
+        if !sensors.contains(where: { $0.id == id }) {
+            sensors.append(SensorSnapshot(id: id, name: name.isEmpty ? "Termometro Xiaomi" : name))
+            sensors.sort { $0.id.uuidString < $1.id.uuidString }
+        }
+        queue.enqueue(id)
+        readNext()
+    }
+
+    private func readNext() {
+        guard bluetoothState == .ready, activeSensorID == nil,
+              let id = queue.next() else { return }
+        guard let peripheral = peripherals[id] else {
+            queue.complete(id)
+            readNext()
+            return
+        }
+        activeSensorID = id
+        isFinishing = false
+        peripheral.delegate = self
+        readTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.activeSensorID == id else { return }
+                self.finishRead(error: "Nessuna lettura entro 20 secondi. Riproverò al prossimo controllo.")
+            }
+        }
+        central.connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard activeSensorID == peripheral.identifier, !isFinishing else { return }
+        peripheral.discoverServices([serviceID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard activeSensorID == peripheral.identifier else { return }
+        finishRead(error: "Connessione non riuscita. Avvicina il sensore e chiudi l’app Xiaomi.")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard activeSensorID == peripheral.identifier else { return }
+        if !isFinishing {
+            errors[peripheral.identifier] = "Connessione interrotta prima della lettura."
+        }
+        releaseCurrent(peripheral.identifier)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard activeSensorID == peripheral.identifier, !isFinishing else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == serviceID }) else {
+            finishRead(error: "Questo sensore non espone il servizio di lettura previsto.")
+            return
+        }
+        peripheral.discoverCharacteristics([measurementID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard activeSensorID == peripheral.identifier, !isFinishing else { return }
+        guard error == nil, let characteristic = service.characteristics?.first(where: { $0.uuid == measurementID }) else {
+            finishRead(error: "Misura Bluetooth non disponibile su questo sensore.")
+            return
+        }
+        if characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
+            peripheral.setNotifyValue(true, for: characteristic)
+        } else if characteristic.properties.contains(.read) {
+            peripheral.readValue(for: characteristic)
+        } else {
+            finishRead(error: "Il sensore non consente la lettura delle misure.")
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard activeSensorID == peripheral.identifier, !isFinishing else { return }
+        if error != nil {
+            finishRead(error: "Il sensore ha rifiutato la lettura Bluetooth.")
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard activeSensorID == peripheral.identifier, !isFinishing, characteristic.uuid == measurementID else { return }
+        guard error == nil, let data = characteristic.value,
+              let measurement = try? SensorReading.decode(data) else {
+            finishRead(error: "Il sensore ha restituito una misura non leggibile.")
+            return
+        }
+        if let index = sensors.firstIndex(where: { $0.id == peripheral.identifier }) {
+            sensors[index].measurement = measurement
+            saveSnapshots()
+            if let historyStore {
+                do {
+                    try historyStore.record(measurement, for: peripheral.identifier)
+                    storageError = nil
+                } catch {
+                    storageError = "Impossibile salvare la lettura nello storico."
+                    logger.error("Salvataggio dello storico non riuscito: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+        errors[peripheral.identifier] = nil
+        logger.notice("Temperatura e umidità lette correttamente.")
+        finishRead()
+        if let sensor = sensors.first(where: { $0.id == peripheral.identifier }) {
+            sharing.receive(measurement, from: sensor)
+        }
+    }
+
+    private func finishRead(error: String? = nil) {
+        guard let id = activeSensorID, !isFinishing else { return }
+        isFinishing = true
+        readTimer?.invalidate()
+        if let error {
+            errors[id] = error
+            logger.error("Lettura Bluetooth non riuscita: \(error, privacy: .public)")
+        }
+        guard let peripheral = peripherals[id], peripheral.state != .disconnected else {
+            releaseCurrent(id)
+            return
+        }
+        central.cancelPeripheralConnection(peripheral)
+        // A missing disconnect callback must not block the other thermometers.
+        disconnectTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.releaseCurrent(id) }
+        }
+    }
+
+    private func releaseCurrent(_ id: UUID) {
+        guard activeSensorID == id, queue.complete(id) else { return }
+        readTimer?.invalidate()
+        disconnectTimer?.invalidate()
+        activeSensorID = nil
+        isFinishing = false
+        readNext()
+    }
+}
