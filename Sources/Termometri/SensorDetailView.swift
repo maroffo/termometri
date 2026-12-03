@@ -194,19 +194,32 @@ private struct SensorDetailView: View {
 private struct DailyTemperatureChart: View {
     let days: [DailyTemperature]
     let end: Date
+    @ViewState private var hoveredDate: Date?
+
+    private var selectedDay: DailyTemperature? {
+        guard let hoveredDate else { return days.last }
+        return days.first { Calendar.current.isDate($0.day, inSameDayAs: hoveredDate) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Temperatura giornaliera · °C").font(.headline)
-            HStack(spacing: 16) {
-                Label("Minima", systemImage: "circle.fill").foregroundStyle(.blue)
-                Label("Massima", systemImage: "circle.fill").foregroundStyle(.orange)
+            HStack(spacing: 12) {
+                if let day = selectedDay {
+                    Text(day.day, format: .dateTime.day().month(.abbreviated))
+                    Label("Min \(day.minimum.formatted(.number.precision(.fractionLength(1...2)))) °C", systemImage: "square.fill")
+                        .foregroundStyle(.blue)
+                    Label("Max \(day.maximum.formatted(.number.precision(.fractionLength(1...2)))) °C", systemImage: "circle.fill")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("Nessuna lettura per questo giorno").foregroundStyle(.secondary)
+                }
             }
             .font(.caption)
             Chart(days) { day in
                 RuleMark(x: .value("Giorno", day.day),
                          yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.gray.opacity(0.55))
                 PointMark(x: .value("Giorno", day.day), y: .value("Minima", day.minimum))
                     .foregroundStyle(.blue)
                     .symbol(.square)
@@ -217,9 +230,37 @@ private struct DailyTemperatureChart: View {
             .chartXScale(domain: HistoryPeriod.month.startDate(relativeTo: end)...end)
             .chartYScale(domain: (days.map(\.minimum).min() ?? 0) - 0.5...(days.map(\.maximum).max() ?? 0) + 0.5)
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisMarks(values: .automatic(desiredCount: 5)) { value in
                     AxisGridLine()
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                    AxisValueLabel(anchor: .topLeading) {
+                        if let date = value.as(Date.self) {
+                            Text(date, format: .dateTime.day().month(.abbreviated))
+                        }
+                    }
+                }
+            }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                let plot = geometry[proxy.plotAreaFrame]
+                                guard plot.contains(location) else { hoveredDate = nil; return }
+                                // Each marker sits at midnight. Snap to the closest day on the axis.
+                                let x = location.x - plot.minX
+                                let calendar = Calendar.current
+                                let date = proxy.value(atX: x, as: Date.self)
+                                hoveredDate = date.flatMap { date in
+                                    guard let day = calendar.dateInterval(of: .day, for: date) else { return nil }
+                                    let nearest = date.timeIntervalSince(day.start) <= day.duration / 2 ? day.start : day.end
+                                    return min(nearest, calendar.startOfDay(for: end))
+                                }
+                            case .ended:
+                                hoveredDate = nil
+                            }
+                        }
+                        .accessibilityHidden(true)
                 }
             }
             .frame(height: 130)

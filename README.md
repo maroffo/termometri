@@ -75,7 +75,7 @@ dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
 La schermata principale mostra minima e massima di oggi per ogni sensore.
 Gli estremi provengono dalle letture registrate dal Mac. I giorni sono quelli del
 calendario locale e il grafico a 30 giorni include oggi. I giorni senza letture
-restano vuoti.
+restano vuoti. Passa sul grafico per leggere i valori esatti di un giorno.
 
 I grafici mostrano temperatura, umidità e tensione della batteria, insieme al
 numero di letture effettive. Le linee si interrompono durante le assenze
