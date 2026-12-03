@@ -89,7 +89,9 @@ struct PWSSharingTests {
             try await failedUpload()
             try await cancellation()
             try await transport()
-            print("6 test condivisione superati, nessun invio esterno e nessun accesso al Portachiavi reale.")
+            try await windyTransport()
+            try await independentDestinations()
+            print("8 test condivisione superati, nessun invio esterno e nessun accesso al Portachiavi reale.")
         } catch {
             fputs("Test condivisione fallito: \(error)\n", stderr)
             exit(1)
@@ -244,5 +246,56 @@ struct PWSSharingTests {
             } catch is PWSUploadError {}
         }
         try check(PWSHTTPStub.state.count() == 3, "Tre richieste intercettate localmente, nessuna rete esterna")
+    }
+
+    static func windyTransport() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PWSHTTPStub.self]
+        let client = WindyClient(configuration: configuration)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reading = try sample(at: now)
+        let request = try WindyClient.request(stationID: "WINDY_TEST", password: "FAKE_SECRET", reading: reading, now: now)
+        let url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        let parameters = Dictionary(uniqueKeysWithValues: url.queryItems!.map { ($0.name, $0.value!) })
+        try check(url.scheme == "https" && url.host == "stations.windy.com" && url.path == "/api/v2/observation/update",
+                  "Endpoint ufficiale Windy v2")
+        try check(request.value(forHTTPHeaderField: "Authorization") == "Bearer FAKE_SECRET", "Password solo nell’header")
+        try check(parameters == ["id": "WINDY_TEST", "ts": "1800000000", "temp": "20.27", "rh": "62", "softwaretype": "Termometri"],
+                  "Temperatura in Celsius, umidità e ora, senza misure inventate o dati privati")
+        PWSHTTPStub.state.set(status: 200, body: "")
+        try await client.upload(stationID: "WINDY_TEST", apiKey: "FAKE_SECRET", reading: reading, now: now)
+        for status in [302, 401, 429, 503] {
+            PWSHTTPStub.state.set(status: status, body: "")
+            do {
+                try await client.upload(stationID: "WINDY_TEST", apiKey: "FAKE_SECRET", reading: reading, now: now)
+                throw SharingTestFailure(description: "Errore Windy non rilevato")
+            } catch is PWSUploadError {}
+        }
+    }
+
+    @MainActor
+    static func independentDestinations() async throws {
+        try await withSharing { pws, keys, pwsUploader, defaults in
+            let windyUploader = TestUploader()
+            let windy = PWSSharing(service: .windy, defaults: defaults, keys: keys, uploader: windyUploader)
+            let sensor = outdoor()
+            let now = Date()
+            try check(pws.saveAndEnable(sensor: sensor, stationID: "PWS", apiKey: "FAKE_PWS"), "PWS configurato")
+            let reading = try sample(at: now)
+            windy.receive(reading, from: sensor, now: now)
+            let initialWindyCount = await windyUploader.count
+            try check(initialWindyCount == 0, "Windy richiede attivazione separata")
+            try check(windy.saveAndEnable(sensor: sensor, stationID: "WINDY", apiKey: "FAKE_WINDY"), "Windy configurato")
+            await windyUploader.setFailure(true)
+            pws.receive(reading, from: sensor, now: now)
+            windy.receive(reading, from: sensor, now: now)
+            try await waitUntil { !pws.isSending && !windy.isSending }
+            try check(pws.configuration.lastSuccessAt != nil && windy.configuration.lastSuccessAt == nil,
+                      "Un errore Windy non blocca PWSweather")
+            let restored = PWSSharing(service: .windy, defaults: defaults, keys: keys, uploader: windyUploader)
+            try check(restored.configuration.stationID == "WINDY" && pws.configuration.stationID == "PWS", "Preferenze separate")
+            windy.disable()
+            try check(pws.configuration.isEnabled, "Disattivare Windy non disattiva PWSweather")
+        }
     }
 }

@@ -8,7 +8,7 @@ LYWSD03MMC e mostra le misure nella barra dei menu.
 - Nomi personalizzati e distinzione tra sensori interni ed esterni.
 - Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
 - Storico locale in SQLite, conservato tra un avvio e l’altro.
-- Condivisione opzionale di un sensore esterno con PWSweather.
+- Condivisione opzionale delle letture esterne con PWSweather e Windy.com.
 
 L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth e
 SQLite di macOS, senza dipendenze esterne.
@@ -69,8 +69,13 @@ dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
 | Periodo | Dati visualizzati |
 | --- | --- |
 | 24 ore | Singole letture |
-| 30 giorni | Medie orarie |
+| 30 giorni | Temperatura minima e massima per giorno, medie orarie di umidità e batteria |
 | 12 mesi | Medie giornaliere |
+
+La schermata principale mostra minima e massima di oggi per ogni sensore.
+Gli estremi provengono dalle letture registrate dal Mac. I giorni sono quelli del
+calendario locale e il grafico a 30 giorni include oggi. I giorni senza letture
+restano vuoti.
 
 I grafici mostrano temperatura, umidità e tensione della batteria, insieme al
 numero di letture effettive. Le linee si interrompono durante le assenze
@@ -123,6 +128,21 @@ i reindirizzamenti. Endpoint: `https://pwsupdate.pwsweather.com/api/v1/submitwx`
 L’idoneità al [piano Contributor](https://www.pwsweather.com/contributor-plan/)
 e i controlli di qualità dipendono da PWSweather.
 
+## Windy.com
+
+1. Crea una stazione in [My Stations](https://stations.windy.com/) e scegli la
+   posizione che vuoi mostrare su Windy.
+2. Nel dettaglio del termometro esterno, apri la sezione **Windy.com**.
+3. Usa l’identificativo e la password che trovi nella scheda della stazione.
+   La password della stazione è distinta dalla chiave API dell’account.
+4. Premi **Salva e abilita**. L’app invia dalla prossima lettura temperatura
+   in °C, umidità e orario a [Windy Stations API v2](https://stations.windy.com/api-reference).
+
+Per pubblicare le stesse letture sui due servizi, configuralo sul sensore già
+usato per PWSweather. I due invii hanno credenziali, conferme e interruttori
+separati. Windy può impiegare fino a 15 minuti per mostrare una nuova stazione
+sulla mappa. Il link alla mappa è nella scheda della stazione.
+
 ## Dati locali
 
 Le ultime misure, i nomi, la posizione Interno/Esterno e la configurazione
@@ -147,7 +167,7 @@ il database esistente non viene sostituito o cancellato.
 zsh test.sh
 ```
 
-Lo script compila l’app, esegue 21 test, controlla Info.plist e verifica la firma locale.
+Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, vuoti nei grafici e condivisione PWSweather.
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;

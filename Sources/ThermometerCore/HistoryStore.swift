@@ -24,7 +24,7 @@ public enum HistoryPeriod: String, CaseIterable, Identifiable {
     public func startDate(relativeTo date: Date, calendar: Calendar = .current) -> Date {
         switch self {
         case .day: return date.addingTimeInterval(-24 * 60 * 60)
-        case .month: return calendar.date(byAdding: .day, value: -30, to: date)!
+        case .month: return calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: date))!
         case .year: return calendar.date(byAdding: .month, value: -12, to: date)!
         }
     }
@@ -44,6 +44,13 @@ public enum HistoryPeriod: String, CaseIterable, Identifiable {
         case .year: return 2 * 24 * 60 * 60
         }
     }
+}
+
+public struct DailyTemperature: Identifiable {
+    public var id: Date { day }
+    public let day: Date
+    public let minimum: Double
+    public let maximum: Double
 }
 
 public struct HistoryPoint: Identifiable {
@@ -108,6 +115,34 @@ public final class HistoryStore {
         try check(sqlite3_bind_int(statement, 4, Int32(reading.humidity)))
         try check(sqlite3_bind_double(statement, 5, reading.batteryVoltage))
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+    }
+
+    public func dailyTemperatures(for sensorID: UUID, days: Int, now: Date = Date(),
+                                  calendar: Calendar = .current) throws -> [DailyTemperature] {
+        guard days > 0 else { return [] }
+        let statement = try prepare("""
+            SELECT MIN(temperature), MAX(temperature)
+            FROM sensor_readings
+            WHERE sensor_id = ? AND recorded_at >= ? AND recorded_at < ? AND recorded_at <= ?
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_text(statement, 1, sensorID.uuidString, -1, transient))
+        try check(sqlite3_bind_double(statement, 4, now.timeIntervalSince1970))
+        let today = calendar.startOfDay(for: now)
+        var temperatures: [DailyTemperature] = []
+        for offset in (0..<days).reversed() {
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: today),
+                  let day = calendar.dateInterval(of: .day, for: date) else { continue }
+            try check(sqlite3_reset(statement))
+            try check(sqlite3_bind_double(statement, 2, day.start.timeIntervalSince1970))
+            try check(sqlite3_bind_double(statement, 3, day.end.timeIntervalSince1970))
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw storeError() }
+            if sqlite3_column_type(statement, 0) != SQLITE_NULL {
+                temperatures.append(DailyTemperature(day: day.start, minimum: sqlite3_column_double(statement, 0),
+                                                     maximum: sqlite3_column_double(statement, 1)))
+            }
+        }
+        return temperatures
     }
 
     public func points(for sensorID: UUID, period: HistoryPeriod, now: Date = Date(),

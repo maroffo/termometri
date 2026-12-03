@@ -45,6 +45,7 @@ private struct SensorDetailView: View {
     @ViewState private var draftName = ""
     @ViewState private var period: HistoryPeriod = .day
     @ViewState private var points: [HistoryPoint] = []
+    @ViewState private var dailyTemperatures: [DailyTemperature] = []
     @ViewState private var chartEnd = Date()
     @ViewState private var historyError: String?
 
@@ -76,6 +77,9 @@ private struct SensorDetailView: View {
                         Text(error).font(.callout).foregroundStyle(.orange)
                     }
                     PWSSharingView(sharing: monitor.sharing, sensor: sensor)
+                    if sensor.placement == .outdoor {
+                        PWSSharingView(sharing: monitor.windySharing, sensor: sensor)
+                    }
                     Divider()
                     HStack {
                         Text("Storico").font(.title3.bold())
@@ -98,10 +102,16 @@ private struct SensorDetailView: View {
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 40)
                     } else {
-                        Text("\(period.summary) · \(points.reduce(0) { $0 + $1.sampleCount }) letture")
+                        Text(period == .month
+                             ? "\(dailyTemperatures.count) giorni con letture · Umidità e batteria: medie orarie"
+                             : "\(period.summary) · \(points.reduce(0) { $0 + $1.sampleCount }) letture")
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(ChartMetric.allCases) { metric in
-                            HistoryChart(points: points, period: period, metric: metric, end: chartEnd)
+                            if period == .month, metric == .temperature {
+                                DailyTemperatureChart(days: dailyTemperatures, end: chartEnd)
+                            } else {
+                                HistoryChart(points: points, period: period, metric: metric, end: chartEnd)
+                            }
                         }
                         if let first = points.first, let last = points.last {
                             Text("Dati dal \(first.timestamp.formatted(date: .abbreviated, time: .shortened)) al \(last.timestamp.formatted(date: .abbreviated, time: .shortened)).")
@@ -170,11 +180,52 @@ private struct SensorDetailView: View {
         chartEnd = Date()
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
+            dailyTemperatures = period == .month
+                ? try monitor.dailyTemperatures(for: sensorID, days: 30, now: chartEnd) : []
             historyError = nil
         } catch {
             points = []
+            dailyTemperatures = []
             historyError = "Impossibile leggere lo storico. Le letture correnti restano disponibili."
         }
+    }
+}
+
+private struct DailyTemperatureChart: View {
+    let days: [DailyTemperature]
+    let end: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Temperatura giornaliera · °C").font(.headline)
+            HStack(spacing: 16) {
+                Label("Minima", systemImage: "circle.fill").foregroundStyle(.blue)
+                Label("Massima", systemImage: "circle.fill").foregroundStyle(.orange)
+            }
+            .font(.caption)
+            Chart(days) { day in
+                RuleMark(x: .value("Giorno", day.day),
+                         yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum))
+                    .foregroundStyle(.secondary)
+                PointMark(x: .value("Giorno", day.day), y: .value("Minima", day.minimum))
+                    .foregroundStyle(.blue)
+                    .symbol(.square)
+                PointMark(x: .value("Giorno", day.day), y: .value("Massima", day.maximum))
+                    .foregroundStyle(.orange)
+                    .symbolSize(day.minimum == day.maximum ? 14 : 28)
+            }
+            .chartXScale(domain: HistoryPeriod.month.startDate(relativeTo: end)...end)
+            .chartYScale(domain: (days.map(\.minimum).min() ?? 0) - 0.5...(days.map(\.maximum).max() ?? 0) + 0.5)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                }
+            }
+            .frame(height: 130)
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

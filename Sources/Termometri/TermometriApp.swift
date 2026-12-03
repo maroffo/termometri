@@ -59,16 +59,18 @@ struct ThermometersView: View {
                                 SensorCard(
                                     sensor: sensor,
                                     isReading: monitor.activeSensorID == sensor.id,
-                                    error: monitor.errors[sensor.id]
+                                    error: monitor.errors[sensor.id],
+                                    today: { date in
+                                        try? monitor.dailyTemperatures(for: sensor.id, days: 1, now: date).first
+                                    }
                                 )
                             }
                             .buttonStyle(.plain)
                             .help("Apri nome, grafici e batteria")
-                            .accessibilityLabel("Dettaglio: \(sensor.displayName), \(sensor.shortID)")
                         }
                     }
                 }
-                .frame(height: min(CGFloat(monitor.sensors.count) * 126 - 10, 450))
+                .frame(height: min(CGFloat(monitor.sensors.count) * 148 - 10, 460))
             }
 
             Divider()
@@ -103,6 +105,7 @@ private struct SensorCard: View {
     let sensor: SensorSnapshot
     let isReading: Bool
     let error: String?
+    let today: (Date) -> DailyTemperature?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -128,6 +131,13 @@ private struct SensorCard: View {
                             .font(.title3).foregroundStyle(.blue)
                     }
                     .monospacedDigit()
+                    if let range = today(context.date) {
+                        Text("Oggi  Min \(range.minimum.formatted(.number.precision(.fractionLength(1...2)))) °C   Max \(range.maximum.formatted(.number.precision(.fractionLength(1...2)))) °C")
+                            .font(.caption).monospacedDigit()
+                    } else {
+                        Text("Minima e massima di oggi non disponibili")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack {
                         Text("Letto \(measurement.timestamp.formatted(date: .numeric, time: .shortened))")
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -152,7 +162,7 @@ private struct SensorCard: View {
                 }
             }
             .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
             .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
         }
     }
