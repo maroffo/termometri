@@ -32,7 +32,7 @@ public enum PWSUploadError: Error, LocalizedError {
         switch self {
         case .credentials: return "Controlla l’identificativo della stazione e la chiave API."
         case .invalidReading: return "La lettura non è recente o non è valida."
-        case .httpStatus(let code): return "PWSweather ha risposto con errore \(code)."
+        case .httpStatus(let code): return "Il servizio ha risposto con errore \(code)."
         case .rejected: return "PWSweather ha rifiutato i dati. Controlla stazione e chiave API."
         case .unconfirmed: return "PWSweather non ha confermato la ricezione dei dati."
         case .network: return "Invio non riuscito. Riproverò con la prossima lettura."
@@ -44,7 +44,17 @@ public protocol PWSUploading: Sendable {
     func upload(stationID: String, apiKey: String, reading: SensorReading, now: Date) async throws
 }
 
-private final class PWSRedirectBlocker: NSObject, URLSessionTaskDelegate {
+final class StationUploadSession: NSObject, URLSessionTaskDelegate {
+    static func make(_ configuration: URLSessionConfiguration) -> URLSession {
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 25
+        return URLSession(configuration: configuration, delegate: StationUploadSession(), delegateQueue: nil)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -57,13 +67,7 @@ public struct PWSWeatherClient: PWSUploading {
     private let session: URLSession
 
     public init(configuration: URLSessionConfiguration = .ephemeral) {
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 25
-        self.session = URLSession(configuration: configuration, delegate: PWSRedirectBlocker(), delegateQueue: nil)
+        session = StationUploadSession.make(configuration)
     }
 
     public static func request(stationID: String, apiKey: String, reading: SensorReading, now: Date) throws -> URLRequest {

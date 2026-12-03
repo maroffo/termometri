@@ -2,6 +2,16 @@ import Combine
 import Foundation
 import ThermometerCore
 
+enum WeatherService: String {
+    case pwsweather, windy
+
+    var title: String { self == .windy ? "Windy.com" : "PWSweather" }
+    var credential: String { self == .windy ? "Password della stazione" : "Chiave API della stazione" }
+    var setupURL: URL {
+        URL(string: self == .windy ? "https://stations.windy.com/" : "https://www.pwsweather.com/")!
+    }
+}
+
 @MainActor
 final class PWSSharing: ObservableObject {
     @Published private(set) var configuration: PWSConfiguration
@@ -14,14 +24,16 @@ final class PWSSharing: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var lastAttemptAt: Date?
-    private let preferenceKey = "pwsweather.sharing.v1"
+    let service: WeatherService
+    private var preferenceKey: String { "\(service.rawValue).sharing.v1" }
 
-    init(defaults: UserDefaults = .standard, keys: any StationKeyStoring = StationKeychain(),
-         uploader: any PWSUploading = PWSWeatherClient()) {
+    init(service: WeatherService = .pwsweather, defaults: UserDefaults = .standard,
+         keys: (any StationKeyStoring)? = nil, uploader: (any PWSUploading)? = nil) {
+        self.service = service
         self.defaults = defaults
-        self.keys = keys
-        self.uploader = uploader
-        if let data = defaults.data(forKey: preferenceKey),
+        self.keys = keys ?? StationKeychain(service: service)
+        self.uploader = uploader ?? (service == .windy ? WindyClient() as any PWSUploading : PWSWeatherClient())
+        if let data = defaults.data(forKey: "\(service.rawValue).sharing.v1"),
            let saved = try? JSONDecoder().decode(PWSConfiguration.self, from: data) {
             configuration = saved
         } else {
@@ -38,11 +50,11 @@ final class PWSSharing: ObservableObject {
             message = "La condivisione è disponibile solo per un termometro esterno."
             return false
         }
-        guard !station.isEmpty else { message = "Inserisci l’identificativo della stazione PWSweather."; return false }
+        guard !station.isEmpty else { message = "Inserisci l’identificativo della stazione \(service.title)."; return false }
         do {
             if key.isEmpty {
                 guard let saved = try keys.read(stationID: station), !saved.isEmpty else {
-                    message = "Inserisci la chiave API della stazione PWSweather."
+                    message = "Inserisci le credenziali della stazione \(service.title)."
                     return false
                 }
             } else {
@@ -77,7 +89,7 @@ final class PWSSharing: ObservableObject {
         let key: String
         do {
             guard let saved = try keys.read(stationID: configuration.stationID), !saved.isEmpty else {
-                message = "Chiave API non trovata. Inseriscila nelle impostazioni di condivisione."
+                message = "Credenziali non trovate. Inseriscile nelle impostazioni di condivisione."
                 return
             }
             key = saved
@@ -87,7 +99,7 @@ final class PWSSharing: ObservableObject {
         }
         lastAttemptAt = reading.timestamp
         isSending = true
-        message = "Invio a PWSweather…"
+        message = "Invio a \(service.title)…"
         let stationID = configuration.stationID
         let generation = generation
         task = Task { [weak self, uploader] in
@@ -103,7 +115,11 @@ final class PWSSharing: ObservableObject {
                 self.task = nil
             } catch {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
-                self.message = (error as? PWSUploadError)?.localizedDescription ?? PWSUploadError.network.localizedDescription
+                if case .credentials? = error as? PWSUploadError {
+                    self.message = "Controlla identificativo e credenziali della stazione \(self.service.title)."
+                } else {
+                    self.message = (error as? PWSUploadError)?.localizedDescription ?? PWSUploadError.network.localizedDescription
+                }
                 self.isSending = false
                 self.task = nil
             }

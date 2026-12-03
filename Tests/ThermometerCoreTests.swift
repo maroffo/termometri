@@ -23,12 +23,13 @@ struct ThermometerCoreTests {
             try historyPersistence()
             try historyDateBounds()
             try historyAggregation()
+            try dailyTemperatureExtremes()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("15 test superati.")
+            print("16 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -181,6 +182,35 @@ struct ThermometerCoreTests {
             try expect(abs(hourly[0].batteryVoltage - 2.9) < 0.0001, "Media oraria della batteria")
             let daily = try store.points(for: id, period: .year, now: now)
             try expect(daily.reduce(0) { $0 + $1.sampleCount } == 3, "Le medie giornaliere conservano il numero di letture")
+        }
+    }
+
+    static func dailyTemperatureExtremes() throws {
+        try withStore { store, _ in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+            func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+                calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+            }
+            // March 29 is a 23-hour local day. Midnight must belong to March 30.
+            let id = UUID()
+            let other = UUID()
+            let now = date(30, 12)
+            for (temperature, timestamp): (Int16, Date) in [
+                (600, date(27, 8)), (1000, date(29, 0)), (2200, date(29, 23, 59)),
+                (800, date(30, 0)), (1400, date(30, 11)), (3000, date(30, 13))
+            ] {
+                try store.record(reading(temperature, at: timestamp), for: id)
+            }
+            try store.record(reading(-100, at: date(30, 9)), for: other)
+            let days = try store.dailyTemperatures(for: id, days: 3, now: now, calendar: calendar)
+            try expect(days.map(\.day) == [date(29, 0), date(30, 0)], "Giorni locali, con assenze e confini rispettati")
+            try expect(days.map(\.minimum) == [10, 8] && days.map(\.maximum) == [22, 14], "Estremi delle letture reali")
+            let today = try store.dailyTemperatures(for: id, days: 1, now: now, calendar: calendar)
+            try expect(today.count == 1 && today.first?.minimum == 8 && today.first?.maximum == 14,
+                       "La lista mostra solo gli estremi di oggi")
+            let start = HistoryPeriod.month.startDate(relativeTo: now, calendar: calendar)
+            try expect(start == calendar.date(byAdding: .day, value: -29, to: date(30, 0)), "30 date di calendario inclusa oggi")
         }
     }
 

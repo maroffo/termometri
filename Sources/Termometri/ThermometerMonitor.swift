@@ -30,6 +30,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     @Published private(set) var nextRefreshAt: Date?
     @Published private(set) var storageError: String?
     let sharing = PWSSharing()
+    let windySharing = PWSSharing(service: .windy)
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -82,6 +83,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     func setPlacement(_ id: UUID, to placement: SensorPlacement) {
         guard let index = sensors.firstIndex(where: { $0.id == id }) else { return }
         if placement == .indoor, sharing.configuration.sensorID == id { sharing.disable() }
+        if placement == .indoor, windySharing.configuration.sensorID == id { windySharing.disable() }
         sensors[index].placement = placement
         saveSnapshots()
     }
@@ -89,6 +91,11 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     func history(for id: UUID, period: HistoryPeriod, now: Date) throws -> [HistoryPoint] {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
         return try historyStore.points(for: id, period: period, now: now)
+    }
+
+    func dailyTemperatures(for id: UUID, days: Int, now: Date) throws -> [DailyTemperature] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.dailyTemperatures(for: id, days: days, now: now)
     }
 
     private func saveSnapshots() {
@@ -269,6 +276,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         finishRead()
         if let sensor = sensors.first(where: { $0.id == peripheral.identifier }) {
             sharing.receive(measurement, from: sensor)
+            windySharing.receive(measurement, from: sensor)
         }
     }
 

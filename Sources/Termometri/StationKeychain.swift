@@ -13,9 +13,11 @@ enum StationKeyError: Error, LocalizedError {
 }
 
 struct StationKeychain: StationKeyStoring {
+    let service: WeatherService
+
     private func query(stationID: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "local.max.Termometri.pwsweather",
+         kSecAttrService as String: "local.max.Termometri.\(service.rawValue)",
          kSecAttrAccount as String: stationID]
     }
 
@@ -40,7 +42,7 @@ struct StationKeychain: StationKeyStoring {
         let result = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if result == errSecItemNotFound {
             var item = query.merging(values) { _, new in new }
-            item[kSecAttrLabel as String] = "Termometri · PWSweather · \(stationID)"
+            item[kSecAttrLabel as String] = "Termometri · \(service.title) · \(stationID)"
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw StationKeyError.unavailable }
         } else if result != errSecSuccess {
             throw StationKeyError.unavailable
