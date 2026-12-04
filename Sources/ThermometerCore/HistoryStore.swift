@@ -35,7 +35,7 @@ public enum HistoryPeriod: String, CaseIterable, Identifiable {
         var firstDay = calendar.startOfDay(for: start)
         if firstDay < start { firstDay = calendar.date(byAdding: .day, value: 1, to: firstDay)! }
         let days = calendar.dateComponents([.day], from: firstDay, to: calendar.startOfDay(for: date)).day ?? 0
-        return max(days + 1, 0)
+        return days + 1
     }
 
     fileprivate var grouping: String? {
@@ -61,6 +61,14 @@ public struct DailyTemperature: Identifiable {
     public let minimum: Double
     public let maximum: Double
     public let segment: Int
+}
+
+extension Array where Element == DailyTemperature {
+    /// Days with no neighbour on either side: a band needs two days, so these are drawn on their own.
+    public var isolatedDays: [DailyTemperature] {
+        let lengths = Dictionary(grouping: self, by: \.segment).mapValues(\.count)
+        return filter { lengths[$0.segment] == 1 }
+    }
 }
 
 public struct TemperatureExtremes {

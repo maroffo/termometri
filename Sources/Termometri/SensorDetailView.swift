@@ -205,12 +205,6 @@ private struct DailyTemperatureChart: View {
         return days.first { Calendar.current.isDate($0.day, inSameDayAs: hoveredDate) }
     }
 
-    // A band needs two neighbouring days: a day between two gaps is drawn as a bar.
-    private var isolatedDays: [DailyTemperature] {
-        let lengths = Dictionary(grouping: days, by: \.segment).mapValues(\.count)
-        return days.filter { lengths[$0.segment] == 1 }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Temperatura · minime e massime giornaliere · °C").font(.headline)
@@ -239,7 +233,8 @@ private struct DailyTemperatureChart: View {
                              series: .value("Intervallo", "minime \(day.segment)"))
                         .foregroundStyle(.blue)
                 }
-                ForEach(isolatedDays) { day in
+                // A band needs two neighbouring days: a day between two gaps is drawn as a bar.
+                ForEach(days.isolatedDays) { day in
                     RuleMark(x: .value("Giorno", day.day),
                              yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum))
                         .foregroundStyle(Color.orange.opacity(0.55))

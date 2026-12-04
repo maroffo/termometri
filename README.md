@@ -66,11 +66,12 @@ dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
 
 La schermata principale mostra minima e massima di oggi per ogni sensore.
 Gli estremi provengono dalle letture registrate dal Mac. Nel grafico a 30 giorni
-la temperatura più bassa e la più alta sono segnate sulla linea, con giorno e ora.
+la lettura più fredda e la più calda sono segnate come punti, con giorno e ora:
+sono singole letture e possono stare fuori dalla linea delle medie orarie.
 Nel grafico a 12 mesi una banda va dalla minima alla massima di ogni giorno.
 I giorni sono quelli del calendario locale, oggi incluso; la banda inizia dal primo
-giorno intero del periodo. I giorni senza letture restano vuoti. Passa sul grafico
-per leggere i valori esatti di un giorno.
+giorno intero del periodo. I giorni senza letture restano vuoti. Passa sopra la
+banda per leggere minima e massima di un giorno.
 
 I grafici mostrano temperatura, umidità e tensione della batteria, insieme al
 numero di letture effettive. Le linee si interrompono durante le assenze
