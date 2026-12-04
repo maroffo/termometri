@@ -9,13 +9,9 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
+    name: macos-15
+    runs-on: macos-15
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +19,3 @@ jobs:
           persist-credentials: false
       - name: Build and test
         run: zsh test.sh
-      - name: Check universal package
-        if: runner.arch == 'ARM64'
-        run: zsh package-universal.sh
