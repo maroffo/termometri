@@ -51,9 +51,11 @@ impostazioni di sospensione del Mac.
 L’app effettua una scansione di 60 secondi all’avvio e poi a ogni quarto d’ora
 dell’orologio: :00, :15, :30 e :45. Legge i sensori uno alla volta e si disconnette
 dopo ciascuna lettura. Il pannello mostra l’ora del prossimo controllo. Aggiorna
-avvia subito un controllo manuale, senza spostare quelli automatici. Se allo scattare
-di un quarto d’ora un controllo è ancora in corso, quel quarto viene saltato.
-Dopo lo stop del Mac, il controllo arretrato parte al risveglio.
+avvia subito un controllo manuale, senza spostare quelli automatici. Un quarto d’ora
+viene saltato se un controllo è ancora in corso o è partito meno di 7 minuti e mezzo
+prima, per esempio dopo Aggiorna o all’avvio: così le letture condivise con
+PWSweather e Windy.com restano distanziate. Dopo lo stop del Mac, il controllo
+arretrato parte al risveglio.
 
 Nel pannello il sensore esterno è in evidenza e gli altri occupano una riga ciascuno.
 Per ogni sensore una barra va dalla minima alla massima di oggi, con un punto sulla

@@ -32,12 +32,13 @@ struct ThermometerCoreTests {
             try menuBarTemperature()
             try batteryReplacement()
             try quarterHourRefresh()
+            try recentCheckSkipsQuarter()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("23 test superati.")
+            print("25 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -367,6 +368,15 @@ struct ThermometerCoreTests {
         let next = SamplingPolicy.nextRefresh(after: Date(timeIntervalSince1970: 1_800_000_123))
         try expect(kathmandu.component(.minute, from: next) % 15 == 0 && kathmandu.component(.second, from: next) == 0,
                    "Quarti d'ora locali anche con fusi spostati di 45 minuti")
+    }
+
+    static func recentCheckSkipsQuarter() throws {
+        let quarter = Date(timeIntervalSince1970: 1_800_000_000)
+        try expect(SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: nil, at: quarter), "Senza controlli precedenti si parte")
+        try expect(!SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: quarter.addingTimeInterval(-449), at: quarter),
+                   "Un controllo partito da meno di 7 minuti e mezzo fa salta il quarto d'ora")
+        try expect(SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: quarter.addingTimeInterval(-450), at: quarter),
+                   "Da 7 minuti e mezzo in su il quarto d'ora parte")
     }
 
     static func historyGaps() throws {

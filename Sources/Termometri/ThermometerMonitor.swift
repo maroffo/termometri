@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import CoreBluetooth
 import Foundation
@@ -42,6 +43,8 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     private var readTimer: Timer?
     private var disconnectTimer: Timer?
     private var historyStore: HistoryStore?
+    private var lastCheckStartedAt: Date?
+    private var wakeObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.max.Termometri", category: "Bluetooth")
     private let cacheKey = "thermometers.v1"
     private let serviceID = CBUUID(string: "EBE0CCB0-7A0A-4B0C-8A1A-6FF2997DA3A6")
@@ -80,6 +83,11 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
             logger.error("Apertura dello storico non riuscita: \(String(describing: error), privacy: .public)")
         }
         central = CBCentralManager(delegate: self, queue: .main)
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleWake() }
+        }
     }
 
     func renameSensor(_ id: UUID, to name: String) {
@@ -120,6 +128,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     /// A manual check runs now and leaves the quarter-hour schedule where it is.
     func refresh() {
         guard canRefresh else { return }
+        lastCheckStartedAt = Date()
         queue = ReadQueue()
         seenThisScan.removeAll()
         attemptedThisScan.removeAll()
@@ -136,21 +145,36 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         }
     }
 
-    /// Automatic checks start at :00, :15, :30 and :45. A quarter that finds a check still running is skipped.
+    /// Automatic checks start at :00, :15, :30 and :45. A quarter is skipped when a check is still running
+    /// or started less than half an interval earlier.
     private func scheduleNextRefresh(after date: Date = Date()) {
         refreshTimer?.invalidate()
         let next = SamplingPolicy.nextRefresh(after: date)
         nextRefreshAt = next
-        // An absolute fire date: after sleep the overdue check runs once on wake, then the schedule resumes.
+        // Timer deadlines do not advance while the Mac sleeps: handleWake re-arms the schedule on wake.
         let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                // Bluetooth may have turned off between the timer firing and this task running.
+                guard let self, self.bluetoothState == .ready else { return }
                 self.scheduleNextRefresh(after: max(Date(), next))
-                self.refresh()
+                self.runScheduledCheck()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
+    }
+
+    private func runScheduledCheck() {
+        guard SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: lastCheckStartedAt, at: Date()) else { return }
+        refresh()
+    }
+
+    /// After sleep, an overdue quarter runs at once and the timer is re-armed on the wall clock.
+    private func handleWake() {
+        guard bluetoothState == .ready else { return }
+        let overdue = nextRefreshAt.map { $0 <= Date() } ?? true
+        scheduleNextRefresh()
+        if overdue { runScheduledCheck() }
     }
 
     private func endScan() {
