@@ -6,6 +6,7 @@ import ThermometerCore
 struct TermometriApp: App {
     @StateObject private var monitor = ThermometerMonitor()
     @StateObject private var detailWindows = DetailWindows()
+    @StateObject private var clock = MinuteClock()
 
     var body: some Scene {
         MenuBarExtra {
@@ -13,9 +14,30 @@ struct TermometriApp: App {
                 detailWindows.show(sensorID: id, monitor: monitor)
             }
         } label: {
-            MenuBarLabel(sensors: monitor.sensors, errors: monitor.errors, now: Date())
+            MenuBarLabel(sensors: monitor.sensors, errors: monitor.errors, now: clock.now)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// Ticks every minute and on wake, so the menu bar label notices readings that grow old with no new events.
+@MainActor
+final class MinuteClock: ObservableObject {
+    @Published private(set) var now = Date()
+    private var timer: Timer?
+    private var wakeObserver: NSObjectProtocol?
+
+    init() {
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.now = Date() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.now = Date() }
+        }
     }
 }
 
@@ -52,7 +74,7 @@ struct ThermometersView: View {
         }
         if monitor.activeSensorID != nil { return "Lettura in corso…" }
         if monitor.bluetoothState == .ready, let next = monitor.nextRefreshAt {
-            return "Prossima lettura alle \(next.formatted(date: .omitted, time: .shortened))"
+            return "Prossimo controllo alle \(next.formatted(date: .omitted, time: .shortened))"
         }
         return monitor.bluetoothState.message
     }

@@ -317,13 +317,16 @@ struct ThermometerCoreTests {
             snapshot.placement = placement
             return snapshot
         }
-        let indoor = try sensor(nil, temperature: 2100, age: 60)
+        let indoor = try sensor(.indoor, temperature: 2100, age: 60)
+        let unplaced = try sensor(nil, temperature: 2200, age: 60)
         let staleOutdoor = try sensor(.outdoor, temperature: 500, age: SamplingPolicy.staleInterval)
         let outdoor = try sensor(.outdoor, temperature: 940, age: 60)
-        try expect([indoor, staleOutdoor, outdoor].menuBarReading(at: now)?.temperature == 9.4,
-                   "Nella barra la temperatura del primo sensore esterno aggiornato")
-        try expect([indoor, staleOutdoor].menuBarReading(at: now) == nil, "Nessun valore vecchio nella barra")
-        try expect([indoor].menuBarReading(at: now) == nil, "Solo l'icona senza sensori esterni")
+        let otherOutdoor = try sensor(.outdoor, temperature: 1200, age: 60)
+        try expect([indoor, unplaced, outdoor, otherOutdoor].menuBarReading(at: now)?.temperature == 9.4,
+                   "Nella barra la temperatura del sensore esterno in evidenza, il primo")
+        try expect([indoor, staleOutdoor, outdoor].menuBarReading(at: now) == nil,
+                   "Nessun valore vecchio nella barra, anche se un altro esterno è aggiornato")
+        try expect([indoor, unplaced].menuBarReading(at: now) == nil, "Solo l'icona senza sensori esterni")
     }
 
     static func batteryReplacement() throws {

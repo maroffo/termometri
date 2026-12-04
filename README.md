@@ -57,8 +57,8 @@ Nel pannello il sensore esterno è in evidenza e gli altri occupano una riga cia
 Per ogni sensore una barra va dalla minima alla massima di oggi, con un punto sulla
 misura attuale; il colore segue la temperatura reale, dal blu del gelo al rosso oltre
 i 32 °C. Ora della lettura, batteria ed errori compaiono solo quando c’è un problema.
-Accanto all’icona nella barra dei menu compare la temperatura del primo sensore
-esterno, finché la sua misura non è vecchia.
+Accanto all’icona nella barra dei menu compare la temperatura del sensore esterno
+in evidenza nel pannello, finché la sua misura non è vecchia.
 
 Seleziona un termometro per assegnargli un nome e aprire i grafici.
 Salvare un nome vuoto ripristina quello originale. Ogni sensore mantiene anche
@@ -94,13 +94,15 @@ La batteria è indicata in volt, con grafico e variazione nel periodo selezionat
 Non viene convertita in una percentuale stimata o in giorni di autonomia.
 L’effetto dell’intervallo di lettura sull’autonomia reale non è stato misurato.
 
-Se un sensore non risponde da almeno 30 minuti, l’ultimo controllo è fallito e
-l’ultima tensione letta era sotto 2,52 V, il pannello suggerisce di sostituire la
-batteria CR2032 e l’icona nella barra dei menu diventa un avviso, finché il sensore
-non torna a rispondere. La soglia è il 40% della scala usata per la CR2032 dal firmware
+Se un sensore non completa una lettura da almeno 30 minuti, l’ultimo controllo è
+fallito e l’ultima tensione letta era sotto 2,52 V, il pannello suggerisce di
+sostituire la batteria CR2032 e l’icona nella barra dei menu diventa un avviso,
+finché il sensore non completa di nuovo una lettura: essere visto durante la
+ricerca non basta. La soglia è il 40% della scala usata per la CR2032 dal firmware
 [pvvx](https://github.com/pvvx/ATC_MiThermometer) (da 2,2 a 3,0 V): sotto questo
 livello il LYWSD03MMC non garantisce connessioni affidabili. Il freddo abbassa la
-tensione, quindi un sensore esterno che continua a rispondere non fa scattare l’avviso.
+tensione, quindi un sensore esterno che continua a completare le letture non fa
+scattare l’avviso.
 
 ## PWSweather
 

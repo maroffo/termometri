@@ -175,10 +175,9 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
 
         let id = peripheral.identifier
         peripherals[id] = peripheral
-        if !seenThisScan.contains(id) {
-            seenThisScan.insert(id)
-            errors[id] = nil
-        }
+        // The error stays until a reading succeeds: a sensor that advertises but cannot connect
+        // (typically a flat battery) must keep its notice through the whole check.
+        seenThisScan.insert(id)
         if !sensors.contains(where: { $0.id == id }) {
             sensors.append(SensorSnapshot(id: id, name: name.isEmpty ? "Termometro Xiaomi" : name))
             sensors.sort { $0.id.uuidString < $1.id.uuidString }

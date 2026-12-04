@@ -41,7 +41,9 @@ struct ThermometersPanel: View {
     let refresh: () -> Void
     let open: (UUID) -> Void
 
-    private var featured: SensorGlance? { glances.first { $0.sensor.placement == .outdoor } }
+    private var featured: SensorGlance? {
+        glances.map(\.sensor).featuredOutdoor.flatMap { sensor in glances.first { $0.id == sensor.id } }
+    }
     private var others: [SensorGlance] { glances.filter { $0.id != featured?.id } }
 
     var body: some View {
@@ -211,7 +213,7 @@ private struct SensorNotice: View {
     var body: some View {
         Group {
             if let measurement = glance.sensor.measurement, glance.needsBattery {
-                Label("Batteria probabilmente scarica: sostituisci la CR2032. Ultima risposta \(PanelFormat.moment(measurement.timestamp, relativeTo: glance.now)), \(measurement.batteryVoltage.formatted(.number.precision(.fractionLength(2)))) V.",
+                Label("Batteria probabilmente scarica: sostituisci la CR2032. Ultima lettura \(PanelFormat.moment(measurement.timestamp, relativeTo: glance.now)), \(measurement.batteryVoltage.formatted(.number.precision(.fractionLength(2)))) V.",
                       systemImage: "battery.0percent")
             } else if glance.isReading {
                 EmptyView()

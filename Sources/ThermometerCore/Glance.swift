@@ -49,10 +49,12 @@ extension SensorSnapshot {
 }
 
 extension Array where Element == SensorSnapshot {
-    /// The reading shown next to the menu bar icon: the first outdoor sensor with an up-to-date measurement.
+    /// The sensor the panel features: the first outdoor one.
+    public var featuredOutdoor: SensorSnapshot? { first { $0.placement == .outdoor } }
+
+    /// The reading shown next to the menu bar icon: the featured sensor's, while it is up to date.
     public func menuBarReading(at date: Date = Date()) -> SensorReading? {
-        lazy.filter { $0.placement == .outdoor }
-            .compactMap(\.measurement)
-            .first { !$0.isStale(at: date) }
+        guard let measurement = featuredOutdoor?.measurement, !measurement.isStale(at: date) else { return nil }
+        return measurement
     }
 }
