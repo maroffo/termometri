@@ -61,13 +61,16 @@ dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
 | Periodo | Dati visualizzati |
 | --- | --- |
 | 24 ore | Singole letture |
-| 30 giorni | Temperatura minima e massima per giorno, medie orarie di umidità e batteria |
-| 12 mesi | Medie giornaliere |
+| 30 giorni | Medie orarie, con la lettura più fredda e la più calda del periodo |
+| 12 mesi | Temperatura minima e massima per giorno, medie giornaliere di umidità e batteria |
 
 La schermata principale mostra minima e massima di oggi per ogni sensore.
-Gli estremi provengono dalle letture registrate dal Mac. I giorni sono quelli del
-calendario locale e il grafico a 30 giorni include oggi. I giorni senza letture
-restano vuoti. Passa sul grafico per leggere i valori esatti di un giorno.
+Gli estremi provengono dalle letture registrate dal Mac. Nel grafico a 30 giorni
+la temperatura più bassa e la più alta sono segnate sulla linea, con giorno e ora.
+Nel grafico a 12 mesi una banda va dalla minima alla massima di ogni giorno.
+I giorni sono quelli del calendario locale, oggi incluso; la banda inizia dal primo
+giorno intero del periodo. I giorni senza letture restano vuoti. Passa sul grafico
+per leggere i valori esatti di un giorno.
 
 I grafici mostrano temperatura, umidità e tensione della batteria, insieme al
 numero di letture effettive. Le linee si interrompono durante le assenze
@@ -161,7 +164,7 @@ zsh test.sh
 
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
-persistenza SQLite, confini delle date, medie, vuoti nei grafici e condivisione PWSweather.
+persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici e condivisione PWSweather.
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
 né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
