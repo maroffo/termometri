@@ -24,12 +24,15 @@ struct ThermometerCoreTests {
             try historyDateBounds()
             try historyAggregation()
             try dailyTemperatureExtremes()
+            try periodTemperatureExtremes()
+            try isolatedDays()
+            try periodCalendarDays()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("16 test superati.")
+            print("19 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -205,13 +208,81 @@ struct ThermometerCoreTests {
             try store.record(reading(-100, at: date(30, 9)), for: other)
             let days = try store.dailyTemperatures(for: id, days: 3, now: now, calendar: calendar)
             try expect(days.map(\.day) == [date(29, 0), date(30, 0)], "Giorni locali, con assenze e confini rispettati")
+            try expect(days.map(\.segment) == [0, 0], "Un vuoto prima del primo giorno con letture non interrompe la banda")
             try expect(days.map(\.minimum) == [10, 8] && days.map(\.maximum) == [22, 14], "Estremi delle letture reali")
+            let withGap = try store.dailyTemperatures(for: id, days: 4, now: now, calendar: calendar)
+            try expect(withGap.map(\.day) == [date(27, 0), date(29, 0), date(30, 0)] && withGap.map(\.segment) == [0, 1, 1],
+                       "Un giorno senza letture interrompe la banda")
             let today = try store.dailyTemperatures(for: id, days: 1, now: now, calendar: calendar)
             try expect(today.count == 1 && today.first?.minimum == 8 && today.first?.maximum == 14,
                        "La lista mostra solo gli estremi di oggi")
             let start = HistoryPeriod.month.startDate(relativeTo: now, calendar: calendar)
             try expect(start == calendar.date(byAdding: .day, value: -29, to: date(30, 0)), "30 date di calendario inclusa oggi")
         }
+    }
+
+    static func periodTemperatureExtremes() throws {
+        try withStore { store, _ in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+            let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 10))!
+            let start = HistoryPeriod.month.startDate(relativeTo: now, calendar: calendar)
+            let id = UUID()
+            let empty = try store.temperatureExtremes(for: id, period: .month, now: now, calendar: calendar)
+            try expect(empty == nil, "Nessun estremo senza letture")
+            for (temperature, timestamp): (Int16, Date) in [
+                (-900, start.addingTimeInterval(-1)), (4000, now.addingTimeInterval(1)),
+                (-250, start), (-250, start.addingTimeInterval(3600)),
+                (2700, now.addingTimeInterval(-7200)), (2700, now.addingTimeInterval(-3600)), (1200, now)
+            ] {
+                try store.record(reading(temperature, at: timestamp), for: id)
+            }
+            try store.record(reading(-3000, at: now.addingTimeInterval(-3600)), for: UUID())
+            let extremes = try store.temperatureExtremes(for: id, period: .month, now: now, calendar: calendar)
+            try expect(extremes?.minimum.temperature == -2.5 && extremes?.maximum.temperature == 27,
+                       "Estremi delle letture reali nel periodo, altri sensori esclusi")
+            try expect(extremes?.minimum.timestamp == start, "Confine iniziale incluso e, a parità, la lettura più vecchia")
+            try expect(extremes?.maximum.timestamp == now.addingTimeInterval(-7200), "A parità di massima, la lettura più vecchia")
+            let edge = UUID()
+            try store.record(reading(1900, at: now), for: edge)
+            try store.record(reading(2500, at: now.addingTimeInterval(1)), for: edge)
+            let edgeExtremes = try store.temperatureExtremes(for: edge, period: .month, now: now, calendar: calendar)
+            try expect(edgeExtremes?.maximum.temperature == 19 && edgeExtremes?.maximum.timestamp == now,
+                       "Confine finale incluso e letture future escluse")
+        }
+    }
+
+    static func isolatedDays() throws {
+        try withStore { store, _ in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+            func date(_ day: Int, _ hour: Int) -> Date {
+                calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour))!
+            }
+            let id = UUID()
+            for day in [25, 27, 28, 30] { try store.record(reading(at: date(day, 9)), for: id) }
+            let days = try store.dailyTemperatures(for: id, days: 6, now: date(30, 12), calendar: calendar)
+            try expect(days.map(\.segment) == [0, 1, 1, 2], "Tratti separati dai giorni senza letture")
+            try expect(days.isolatedDays.map(\.day) == [date(25, 0), date(30, 0)],
+                       "Un giorno tra due vuoti è isolato, due giorni consecutivi no")
+        }
+    }
+
+    static func periodCalendarDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+        }
+        // March 29, 2026 is a 23-hour local day.
+        try expect(HistoryPeriod.month.calendarDays(relativeTo: date(2026, 3, 30), calendar: calendar) == 30,
+                   "30 giorni di calendario inclusa oggi")
+        try expect(HistoryPeriod.year.calendarDays(relativeTo: date(2026, 3, 30), calendar: calendar) == 365,
+                   "12 mesi dal primo giorno intero a oggi")
+        try expect(HistoryPeriod.year.calendarDays(relativeTo: date(2024, 3, 30), calendar: calendar) == 366,
+                   "Anno bisestile incluso")
+        try expect(HistoryPeriod.day.calendarDays(relativeTo: date(2026, 3, 30), calendar: calendar) == 1,
+                   "Le 24 ore contengono un solo giorno intero")
     }
 
     static func historyGaps() throws {

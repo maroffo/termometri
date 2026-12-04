@@ -29,6 +29,15 @@ public enum HistoryPeriod: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Local calendar days entirely inside the period, today included.
+    public func calendarDays(relativeTo date: Date, calendar: Calendar = .current) -> Int {
+        let start = startDate(relativeTo: date, calendar: calendar)
+        var firstDay = calendar.startOfDay(for: start)
+        if firstDay < start { firstDay = calendar.date(byAdding: .day, value: 1, to: firstDay)! }
+        let days = calendar.dateComponents([.day], from: firstDay, to: calendar.startOfDay(for: date)).day ?? 0
+        return days + 1
+    }
+
     fileprivate var grouping: String? {
         switch self {
         case .day: return nil
@@ -51,6 +60,25 @@ public struct DailyTemperature: Identifiable {
     public let day: Date
     public let minimum: Double
     public let maximum: Double
+    public let segment: Int
+}
+
+extension Array where Element == DailyTemperature {
+    /// Days with no neighbour on either side: a band needs two days, so these are drawn on their own.
+    public var isolatedDays: [DailyTemperature] {
+        let lengths = Dictionary(grouping: self, by: \.segment).mapValues(\.count)
+        return filter { lengths[$0.segment] == 1 }
+    }
+}
+
+public struct TemperatureExtremes {
+    public struct Reading {
+        public let temperature: Double
+        public let timestamp: Date
+    }
+
+    public let minimum: Reading
+    public let maximum: Reading
 }
 
 public struct HistoryPoint: Identifiable {
@@ -130,6 +158,8 @@ public final class HistoryStore {
         try check(sqlite3_bind_double(statement, 4, now.timeIntervalSince1970))
         let today = calendar.startOfDay(for: now)
         var temperatures: [DailyTemperature] = []
+        var segment = 0
+        var missedDay = false
         for offset in (0..<days).reversed() {
             guard let date = calendar.date(byAdding: .day, value: -offset, to: today),
                   let day = calendar.dateInterval(of: .day, for: date) else { continue }
@@ -137,12 +167,25 @@ public final class HistoryStore {
             try check(sqlite3_bind_double(statement, 2, day.start.timeIntervalSince1970))
             try check(sqlite3_bind_double(statement, 3, day.end.timeIntervalSince1970))
             guard sqlite3_step(statement) == SQLITE_ROW else { throw storeError() }
-            if sqlite3_column_type(statement, 0) != SQLITE_NULL {
-                temperatures.append(DailyTemperature(day: day.start, minimum: sqlite3_column_double(statement, 0),
-                                                     maximum: sqlite3_column_double(statement, 1)))
+            guard sqlite3_column_type(statement, 0) != SQLITE_NULL else {
+                missedDay = true
+                continue
             }
+            if missedDay, !temperatures.isEmpty { segment += 1 }
+            missedDay = false
+            temperatures.append(DailyTemperature(day: day.start, minimum: sqlite3_column_double(statement, 0),
+                                                 maximum: sqlite3_column_double(statement, 1), segment: segment))
         }
         return temperatures
+    }
+
+    /// Coldest and warmest single readings of the period; on ties, the earliest one.
+    public func temperatureExtremes(for sensorID: UUID, period: HistoryPeriod, now: Date = Date(),
+                                    calendar: Calendar = .current) throws -> TemperatureExtremes? {
+        let start = period.startDate(relativeTo: now, calendar: calendar)
+        guard let minimum = try extremeReading(for: sensorID, from: start, to: now, coldest: true),
+              let maximum = try extremeReading(for: sensorID, from: start, to: now, coldest: false) else { return nil }
+        return TemperatureExtremes(minimum: minimum, maximum: maximum)
     }
 
     public func points(for sensorID: UUID, period: HistoryPeriod, now: Date = Date(),
@@ -177,6 +220,28 @@ public final class HistoryStore {
                 sampleCount: Int(sqlite3_column_int(statement, 4)),
                 segment: segment
             ))
+        }
+    }
+
+    private func extremeReading(for sensorID: UUID, from start: Date, to end: Date,
+                                coldest: Bool) throws -> TemperatureExtremes.Reading? {
+        let statement = try prepare("""
+            SELECT temperature, recorded_at
+            FROM sensor_readings
+            WHERE sensor_id = ? AND recorded_at >= ? AND recorded_at <= ?
+            ORDER BY temperature \(coldest ? "ASC" : "DESC"), recorded_at ASC
+            LIMIT 1
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_text(statement, 1, sensorID.uuidString, -1, transient))
+        try check(sqlite3_bind_double(statement, 2, start.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 3, end.timeIntervalSince1970))
+        switch sqlite3_step(statement) {
+        case SQLITE_DONE: return nil
+        case SQLITE_ROW:
+            return TemperatureExtremes.Reading(temperature: sqlite3_column_double(statement, 0),
+                                               timestamp: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)))
+        default: throw storeError()
         }
     }
 

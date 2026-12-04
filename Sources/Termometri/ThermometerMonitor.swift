@@ -98,6 +98,11 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         return try historyStore.dailyTemperatures(for: id, days: days, now: now)
     }
 
+    func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.temperatureExtremes(for: id, period: period, now: now)
+    }
+
     private func saveSnapshots() {
         if let encoded = try? JSONEncoder().encode(sensors) {
             UserDefaults.standard.set(encoded, forKey: cacheKey)

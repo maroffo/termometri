@@ -46,6 +46,7 @@ private struct SensorDetailView: View {
     @ViewState private var period: HistoryPeriod = .day
     @ViewState private var points: [HistoryPoint] = []
     @ViewState private var dailyTemperatures: [DailyTemperature] = []
+    @ViewState private var extremes: TemperatureExtremes?
     @ViewState private var chartEnd = Date()
     @ViewState private var historyError: String?
 
@@ -102,15 +103,16 @@ private struct SensorDetailView: View {
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 40)
                     } else {
-                        Text(period == .month
-                             ? "\(dailyTemperatures.count) giorni con letture · Umidità e batteria: medie orarie"
+                        Text(period == .year
+                             ? "\(dailyTemperatures.count) giorni con letture · Umidità e batteria: medie giornaliere"
                              : "\(period.summary) · \(points.reduce(0) { $0 + $1.sampleCount }) letture")
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(ChartMetric.allCases) { metric in
-                            if period == .month, metric == .temperature {
+                            if period == .year, metric == .temperature {
                                 DailyTemperatureChart(days: dailyTemperatures, end: chartEnd)
                             } else {
-                                HistoryChart(points: points, period: period, metric: metric, end: chartEnd)
+                                HistoryChart(points: points, period: period, metric: metric, end: chartEnd,
+                                             extremes: metric == .temperature ? extremes : nil)
                             }
                         }
                         if let first = points.first, let last = points.last {
@@ -180,12 +182,14 @@ private struct SensorDetailView: View {
         chartEnd = Date()
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
-            dailyTemperatures = period == .month
-                ? try monitor.dailyTemperatures(for: sensorID, days: 30, now: chartEnd) : []
+            dailyTemperatures = period == .year
+                ? try monitor.dailyTemperatures(for: sensorID, days: period.calendarDays(relativeTo: chartEnd), now: chartEnd) : []
+            extremes = period == .month ? try monitor.temperatureExtremes(for: sensorID, period: period, now: chartEnd) : nil
             historyError = nil
         } catch {
             points = []
             dailyTemperatures = []
+            extremes = nil
             historyError = "Impossibile leggere lo storico. Le letture correnti restano disponibili."
         }
     }
@@ -203,10 +207,10 @@ private struct DailyTemperatureChart: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Temperatura giornaliera · °C").font(.headline)
+            Text("Temperatura · minime e massime giornaliere · °C").font(.headline)
             HStack(spacing: 12) {
                 if let day = selectedDay {
-                    Text(day.day, format: .dateTime.day().month(.abbreviated))
+                    Text(day.day, format: .dateTime.day().month(.abbreviated).year())
                     Label("Min \(day.minimum.formatted(.number.precision(.fractionLength(1...2)))) °C", systemImage: "square.fill")
                         .foregroundStyle(.blue)
                     Label("Max \(day.maximum.formatted(.number.precision(.fractionLength(1...2)))) °C", systemImage: "circle.fill")
@@ -216,27 +220,40 @@ private struct DailyTemperatureChart: View {
                 }
             }
             .font(.caption)
-            Chart(days) { day in
-                RuleMark(x: .value("Giorno", day.day),
-                         yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum))
-                    .foregroundStyle(Color.gray.opacity(0.55))
-                PointMark(x: .value("Giorno", day.day), y: .value("Minima", day.minimum))
-                    .foregroundStyle(.blue)
-                    .symbol(.square)
-                PointMark(x: .value("Giorno", day.day), y: .value("Massima", day.maximum))
-                    .foregroundStyle(.orange)
-                    .symbolSize(day.minimum == day.maximum ? 14 : 28)
+            Chart {
+                ForEach(days) { day in
+                    AreaMark(x: .value("Giorno", day.day),
+                             yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum),
+                             series: .value("Intervallo", "banda \(day.segment)"))
+                        .foregroundStyle(Color.orange.opacity(0.2))
+                    LineMark(x: .value("Giorno", day.day), y: .value("Massima", day.maximum),
+                             series: .value("Intervallo", "massime \(day.segment)"))
+                        .foregroundStyle(.orange)
+                    LineMark(x: .value("Giorno", day.day), y: .value("Minima", day.minimum),
+                             series: .value("Intervallo", "minime \(day.segment)"))
+                        .foregroundStyle(.blue)
+                }
+                // A band needs two neighbouring days: a day between two gaps is drawn as a bar.
+                ForEach(days.isolatedDays) { day in
+                    RuleMark(x: .value("Giorno", day.day),
+                             yStart: .value("Minima", day.minimum), yEnd: .value("Massima", day.maximum))
+                        .foregroundStyle(Color.orange.opacity(0.55))
+                }
+                if hoveredDate != nil, let day = selectedDay {
+                    RuleMark(x: .value("Giorno", day.day))
+                        .foregroundStyle(Color.secondary.opacity(0.5))
+                    PointMark(x: .value("Giorno", day.day), y: .value("Minima", day.minimum))
+                        .foregroundStyle(.blue).symbol(.square).symbolSize(28)
+                    PointMark(x: .value("Giorno", day.day), y: .value("Massima", day.maximum))
+                        .foregroundStyle(.orange).symbolSize(28)
+                }
             }
-            .chartXScale(domain: HistoryPeriod.month.startDate(relativeTo: end)...end)
+            .chartXScale(domain: HistoryPeriod.year.startDate(relativeTo: end)...end)
             .chartYScale(domain: (days.map(\.minimum).min() ?? 0) - 0.5...(days.map(\.maximum).max() ?? 0) + 0.5)
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                     AxisGridLine()
-                    AxisValueLabel(anchor: .topLeading) {
-                        if let date = value.as(Date.self) {
-                            Text(date, format: .dateTime.day().month(.abbreviated))
-                        }
-                    }
+                    AxisValueLabel(format: .dateTime.month(.abbreviated))
                 }
             }
             .chartOverlay { proxy in
@@ -301,6 +318,7 @@ private struct HistoryChart: View {
     let period: HistoryPeriod
     let metric: ChartMetric
     let end: Date
+    var extremes: TemperatureExtremes?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -313,15 +331,36 @@ private struct HistoryChart: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Chart(points) { point in
-                LineMark(
-                    x: .value("Data", point.timestamp),
-                    y: .value(metric.title, metric.value(point)),
-                    series: .value("Intervallo", point.segment)
-                )
-                .foregroundStyle(metric.color)
-                PointMark(x: .value("Data", point.timestamp), y: .value(metric.title, metric.value(point)))
-                    .foregroundStyle(metric.color).symbolSize(points.count < 150 ? 16 : 4)
+            if let extremes {
+                HStack(spacing: 12) {
+                    Label("Min \(describe(extremes.minimum))", systemImage: "arrow.down").foregroundStyle(.blue)
+                    Label("Max \(describe(extremes.maximum))", systemImage: "arrow.up").foregroundStyle(.red)
+                }
+                .font(.caption)
+            }
+            Chart {
+                ForEach(points) { point in
+                    LineMark(
+                        x: .value("Data", point.timestamp),
+                        y: .value(metric.title, metric.value(point)),
+                        series: .value("Intervallo", point.segment)
+                    )
+                    .foregroundStyle(metric.color)
+                    PointMark(x: .value("Data", point.timestamp), y: .value(metric.title, metric.value(point)))
+                        .foregroundStyle(metric.color).symbolSize(points.count < 150 ? 16 : 4)
+                }
+                if let extremes {
+                    PointMark(x: .value("Data", extremes.minimum.timestamp), y: .value(metric.title, extremes.minimum.temperature))
+                        .foregroundStyle(.blue).symbolSize(70)
+                        .annotation(position: labelPosition(at: extremes.minimum.timestamp, above: false), spacing: 2) {
+                            Text(degrees(extremes.minimum.temperature)).font(.caption2.bold()).foregroundStyle(.blue)
+                        }
+                    PointMark(x: .value("Data", extremes.maximum.timestamp), y: .value(metric.title, extremes.maximum.temperature))
+                        .foregroundStyle(.red).symbolSize(70)
+                        .annotation(position: labelPosition(at: extremes.maximum.timestamp, above: true), spacing: 2) {
+                            Text(degrees(extremes.maximum.temperature)).font(.caption2.bold()).foregroundStyle(.red)
+                        }
+                }
             }
             .chartXScale(domain: period.startDate(relativeTo: end)...end)
             .chartYScale(domain: yDomain)
@@ -337,12 +376,31 @@ private struct HistoryChart: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    // Near the edges, labels turn inward so they do not cover the axis values.
+    private func labelPosition(at date: Date, above: Bool) -> AnnotationPosition {
+        let start = period.startDate(relativeTo: end)
+        let fraction = date.timeIntervalSince(start) / max(end.timeIntervalSince(start), 1)
+        if fraction > 0.9 { return above ? .topLeading : .bottomLeading }
+        if fraction < 0.1 { return above ? .topTrailing : .bottomTrailing }
+        return above ? .top : .bottom
+    }
+
+    private func degrees(_ value: Double) -> String {
+        "\(value.formatted(.number.precision(.fractionLength(1...2)))) °C"
+    }
+
+    private func describe(_ reading: TemperatureExtremes.Reading) -> String {
+        "\(degrees(reading.temperature)) il \(reading.timestamp.formatted(.dateTime.day().month(.abbreviated))) alle \(reading.timestamp.formatted(date: .omitted, time: .shortened))"
+    }
+
     private var yDomain: ClosedRange<Double> {
-        let values = points.map(metric.value)
+        // The marked extremes are single readings and can sit outside the hourly averages.
+        let values = points.map(metric.value) + [extremes?.minimum.temperature, extremes?.maximum.temperature].compactMap { $0 }
         let minimum = values.min() ?? 0
         let maximum = values.max() ?? 1
         let minimumPadding: Double = metric == .battery ? 0.02 : (metric == .humidity ? 2 : 0.5)
-        let padding = max((maximum - minimum) * 0.15, minimumPadding)
+        // Leave room for the labels of the marked extremes inside the plot.
+        let padding = max((maximum - minimum) * (extremes == nil ? 0.15 : 0.3), minimumPadding)
         let lower = metric == .temperature ? minimum - padding : max(0, minimum - padding)
         let upper = metric == .humidity ? min(100, maximum + padding) : maximum + padding
         return lower...upper
