@@ -167,6 +167,10 @@ il Portachiavi è sostituito in memoria. I test non inviano dati reali, non legg
 né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
 
+In alternativa, `make check` esegue lo stesso script e `git diff --check`.
+`make test-e2e` ricompila l’app e ne controlla architettura arm64, Info.plist
+e firma, senza avviarla.
+
 Per verificare l’hardware, chiudi l’app Xiaomi, apri Termometri e attendi 60 secondi.
 Confronta sensori e misure con i display fisici. Controlla anche il messaggio
 con Bluetooth spento e la ripresa della ricerca dopo la riaccensione.
