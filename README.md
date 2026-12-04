@@ -54,8 +54,9 @@ dopo ciascuna lettura. Il pannello mostra l’ora del prossimo controllo. Aggior
 avvia subito un controllo manuale, senza spostare quelli automatici. Un quarto d’ora
 viene saltato se un controllo è ancora in corso o è partito meno di 7 minuti e mezzo
 prima, per esempio dopo Aggiorna o all’avvio: così le letture condivise con
-PWSweather e Windy.com restano distanziate. Dopo lo stop del Mac, il controllo
-arretrato parte al risveglio.
+PWSweather e Windy.com restano distanziate; l’ora mostrata nel pannello tiene già
+conto del quarto d’ora saltato. Dopo lo stop del Mac o un cambio dell’ora, il
+calendario si riallinea e un controllo arretrato parte subito.
 
 Nel pannello il sensore esterno è in evidenza e gli altri occupano una riga ciascuno.
 Per ogni sensore una barra va dalla minima alla massima di oggi, con un punto sulla

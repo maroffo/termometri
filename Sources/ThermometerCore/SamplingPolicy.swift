@@ -12,11 +12,18 @@ public enum SamplingPolicy {
         return Date(timeIntervalSince1970: quarters * refreshInterval)
     }
 
-    /// A scheduled quarter is skipped when the last check, manual or at launch, started less than half an
-    /// interval earlier. Readings arrive within about a minute of a check, so uploads to the weather services
-    /// stay at least six and a half minutes apart, and the gap between checks stays under the stale interval.
+    /// An automatic check needs half an interval since the last check started, manual or automatic.
+    /// Readings arrive within about a minute of a check, so an automatic check's uploads come at least
+    /// six and a half minutes after the previous ones. A check started with Aggiorna is never delayed.
     public static func runsScheduledCheck(lastCheckStartedAt: Date?, at date: Date) -> Bool {
         guard let lastCheckStartedAt else { return true }
         return date.timeIntervalSince(lastCheckStartedAt) >= refreshInterval / 2
+    }
+
+    /// The first quarter after `date` that an automatic check will use. Half an interval is shorter than a
+    /// quarter, so at most one quarter is skipped, and the gap between checks stays under the stale interval.
+    public static func nextScheduledCheck(after date: Date, lastCheckStartedAt: Date?) -> Date {
+        let next = nextRefresh(after: date)
+        return runsScheduledCheck(lastCheckStartedAt: lastCheckStartedAt, at: next) ? next : nextRefresh(after: next)
     }
 }
