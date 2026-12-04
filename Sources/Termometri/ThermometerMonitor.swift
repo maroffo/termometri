@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import CoreBluetooth
 import Foundation
@@ -42,6 +43,9 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     private var readTimer: Timer?
     private var disconnectTimer: Timer?
     private var historyStore: HistoryStore?
+    private var lastCheckStartedAt: Date?
+    private var wakeObserver: NSObjectProtocol?
+    private var clockObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.max.Termometri", category: "Bluetooth")
     private let cacheKey = "thermometers.v1"
     private let serviceID = CBUUID(string: "EBE0CCB0-7A0A-4B0C-8A1A-6FF2997DA3A6")
@@ -80,6 +84,16 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
             logger.error("Apertura dello storico non riuscita: \(String(describing: error), privacy: .public)")
         }
         central = CBCentralManager(delegate: self, queue: .main)
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.realignSchedule() }
+        }
+        clockObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemClockDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.realignSchedule() }
+        }
     }
 
     func renameSensor(_ id: UUID, to name: String) {
@@ -117,13 +131,12 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         }
     }
 
+    /// A manual check runs now and leaves the quarter-hour schedule where it is.
     func refresh() {
         guard canRefresh else { return }
-        refreshTimer?.invalidate()
-        nextRefreshAt = Date().addingTimeInterval(SamplingPolicy.refreshInterval)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: SamplingPolicy.refreshInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
+        lastCheckStartedAt = Date()
+        // The quarter shown in the panel must be one that will run after this check.
+        scheduleNextRefresh()
         queue = ReadQueue()
         seenThisScan.removeAll()
         attemptedThisScan.removeAll()
@@ -137,6 +150,36 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         scanTimer?.invalidate()
         scanTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.endScan() }
+        }
+    }
+
+    /// Automatic checks start at :00, :15, :30 and :45, skipping a quarter that comes less than half an
+    /// interval after the last check. A quarter that finds a check still running is skipped too.
+    private func scheduleNextRefresh(after date: Date = Date()) {
+        refreshTimer?.invalidate()
+        let next = SamplingPolicy.nextScheduledCheck(after: date, lastCheckStartedAt: lastCheckStartedAt)
+        nextRefreshAt = next
+        // Timer deadlines count time awake, not the wall clock: realignSchedule handles sleep and clock changes.
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                // Bluetooth may have turned off between the timer firing and this task running.
+                guard let self, self.bluetoothState == .ready else { return }
+                self.scheduleNextRefresh(after: max(Date(), next))
+                self.refresh()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+    }
+
+    /// Re-arms the schedule on the wall clock and runs a check if one is overdue: at launch, when Bluetooth
+    /// turns on, after sleep and after a clock change. The spacing between checks applies here too.
+    private func realignSchedule() {
+        guard bluetoothState == .ready else { return }
+        let overdue = nextRefreshAt.map { $0 <= Date() } ?? true
+        scheduleNextRefresh()
+        if overdue, SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: lastCheckStartedAt, at: Date()) {
+            refresh()
         }
     }
 
@@ -167,7 +210,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         switch central.state {
         case .poweredOn:
             bluetoothState = .ready
-            refresh()
+            realignSchedule()
         case .poweredOff: bluetoothState = .poweredOff
         case .unauthorized: bluetoothState = .unauthorized
         case .unsupported: bluetoothState = .unsupported

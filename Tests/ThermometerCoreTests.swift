@@ -31,12 +31,15 @@ struct ThermometerCoreTests {
             try todayRangePosition()
             try menuBarTemperature()
             try batteryReplacement()
+            try quarterHourRefresh()
+            try recentCheckSkipsQuarter()
+            try nextScheduledCheckShown()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("23 test superati.")
+            print("26 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -347,6 +350,50 @@ struct ThermometerCoreTests {
                    "Nessun allarme finché il sensore risponde, anche al freddo")
         try expect(!SensorSnapshot(id: UUID(), name: "LYWSD03MMC").needsBatteryReplacement(lastCheckFailed: true, at: now),
                    "Nessun allarme senza misure")
+    }
+
+    static func quarterHourRefresh() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        func local(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0, month: Int = 12) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute, second: second))!
+        }
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 7, 30)) == local(4, 10, 15), "Prossimo quarto d'ora")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 15)) == local(4, 10, 30), "Esattamente su un quarto: il successivo")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 59, 59)) == local(4, 11, 0), "Cambio d'ora")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 23, 50)) == local(5, 0, 0), "Cambio di giorno")
+        // On March 29, 2026 local time jumps from 02:00 to 03:00.
+        try expect(SamplingPolicy.nextRefresh(after: local(29, 1, 50, month: 3)) == local(29, 3, 0, month: 3), "Cambio dell'ora legale")
+        var kathmandu = Calendar(identifier: .gregorian)
+        kathmandu.timeZone = TimeZone(identifier: "Asia/Kathmandu")!
+        let next = SamplingPolicy.nextRefresh(after: Date(timeIntervalSince1970: 1_800_000_123))
+        try expect(kathmandu.component(.minute, from: next) % 15 == 0 && kathmandu.component(.second, from: next) == 0,
+                   "Quarti d'ora locali anche con fusi spostati di 45 minuti")
+    }
+
+    static func recentCheckSkipsQuarter() throws {
+        let quarter = Date(timeIntervalSince1970: 1_800_000_000)
+        try expect(SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: nil, at: quarter), "Senza controlli precedenti si parte")
+        try expect(!SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: quarter.addingTimeInterval(-449), at: quarter),
+                   "Un controllo partito da meno di 7 minuti e mezzo fa salta il quarto d'ora")
+        try expect(SamplingPolicy.runsScheduledCheck(lastCheckStartedAt: quarter.addingTimeInterval(-450), at: quarter),
+                   "Da 7 minuti e mezzo in su il quarto d'ora parte")
+    }
+
+    static func nextScheduledCheckShown() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        func local(_ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: hour, minute: minute, second: second))!
+        }
+        try expect(SamplingPolicy.nextScheduledCheck(after: local(10, 7), lastCheckStartedAt: nil) == local(10, 15),
+                   "Senza controlli recenti, il prossimo quarto d'ora")
+        try expect(SamplingPolicy.nextScheduledCheck(after: local(10, 10), lastCheckStartedAt: local(10, 10)) == local(10, 30),
+                   "Dopo Aggiorna alle 10:10 il controllo delle 10:15 salta: si mostra quello delle 10:30")
+        try expect(SamplingPolicy.nextScheduledCheck(after: local(10, 7, 30), lastCheckStartedAt: local(10, 7, 30)) == local(10, 15),
+                   "Da 7 minuti e mezzo prima, il quarto d'ora resta")
+        try expect(SamplingPolicy.nextScheduledCheck(after: local(10, 15), lastCheckStartedAt: local(10, 15)) == local(10, 30),
+                   "Dopo un controllo programmato, il quarto d'ora successivo")
     }
 
     static func historyGaps() throws {

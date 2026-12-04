@@ -4,7 +4,7 @@ Piccola app nativa per macOS che legge i termometri Bluetooth Xiaomi
 LYWSD03MMC e mostra le misure nella barra dei menu.
 
 - Temperatura, umidità, tensione della batteria e data dell’ultima lettura.
-- Ricerca dei sensori per 60 secondi, con aggiornamento ogni 15 minuti.
+- Ricerca dei sensori per 60 secondi, con aggiornamento ogni quarto d’ora.
 - Nomi personalizzati e distinzione tra sensori interni ed esterni.
 - Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
 - Storico locale in SQLite, conservato tra un avvio e l’altro.
@@ -48,10 +48,15 @@ impostazioni di sospensione del Mac.
 
 ## Letture e grafici
 
-L’app effettua una scansione di 60 secondi all’avvio e ogni 15 minuti.
-Legge i sensori uno alla volta e si disconnette dopo ciascuna lettura.
-Il pannello mostra l’ora del prossimo controllo. Aggiorna avvia un controllo
-manuale e fa ripartire da quel momento l’intervallo di 15 minuti.
+L’app effettua una scansione di 60 secondi all’avvio e poi a ogni quarto d’ora
+dell’orologio: :00, :15, :30 e :45. Legge i sensori uno alla volta e si disconnette
+dopo ciascuna lettura. Il pannello mostra l’ora del prossimo controllo. Aggiorna
+avvia subito un controllo manuale, senza spostare quelli automatici. Un quarto d’ora
+viene saltato se un controllo è ancora in corso o è partito meno di 7 minuti e mezzo
+prima, per esempio dopo Aggiorna o all’avvio: così le letture condivise con
+PWSweather e Windy.com restano distanziate; l’ora mostrata nel pannello tiene già
+conto del quarto d’ora saltato. Dopo lo stop del Mac o un cambio dell’ora, il
+calendario si riallinea e un controllo arretrato parte subito.
 
 Nel pannello il sensore esterno è in evidenza e gli altri occupano una riga ciascuno.
 Per ogni sensore una barra va dalla minima alla massima di oggi, con un punto sulla
