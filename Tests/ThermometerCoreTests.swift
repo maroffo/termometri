@@ -31,6 +31,7 @@ struct ThermometerCoreTests {
             try todayRangePosition()
             try menuBarTemperature()
             try batteryReplacement()
+            try quarterHourRefresh()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
@@ -347,6 +348,25 @@ struct ThermometerCoreTests {
                    "Nessun allarme finché il sensore risponde, anche al freddo")
         try expect(!SensorSnapshot(id: UUID(), name: "LYWSD03MMC").needsBatteryReplacement(lastCheckFailed: true, at: now),
                    "Nessun allarme senza misure")
+    }
+
+    static func quarterHourRefresh() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        func local(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0, month: Int = 12) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute, second: second))!
+        }
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 7, 30)) == local(4, 10, 15), "Prossimo quarto d'ora")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 15)) == local(4, 10, 30), "Esattamente su un quarto: il successivo")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 10, 59, 59)) == local(4, 11, 0), "Cambio d'ora")
+        try expect(SamplingPolicy.nextRefresh(after: local(4, 23, 50)) == local(5, 0, 0), "Cambio di giorno")
+        // On March 29, 2026 local time jumps from 02:00 to 03:00.
+        try expect(SamplingPolicy.nextRefresh(after: local(29, 1, 50, month: 3)) == local(29, 3, 0, month: 3), "Cambio dell'ora legale")
+        var kathmandu = Calendar(identifier: .gregorian)
+        kathmandu.timeZone = TimeZone(identifier: "Asia/Kathmandu")!
+        let next = SamplingPolicy.nextRefresh(after: Date(timeIntervalSince1970: 1_800_000_123))
+        try expect(kathmandu.component(.minute, from: next) % 15 == 0 && kathmandu.component(.second, from: next) == 0,
+                   "Quarti d'ora locali anche con fusi spostati di 45 minuti")
     }
 
     static func historyGaps() throws {

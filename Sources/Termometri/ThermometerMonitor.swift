@@ -117,13 +117,9 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         }
     }
 
+    /// A manual check runs now and leaves the quarter-hour schedule where it is.
     func refresh() {
         guard canRefresh else { return }
-        refreshTimer?.invalidate()
-        nextRefreshAt = Date().addingTimeInterval(SamplingPolicy.refreshInterval)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: SamplingPolicy.refreshInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
         queue = ReadQueue()
         seenThisScan.removeAll()
         attemptedThisScan.removeAll()
@@ -138,6 +134,23 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         scanTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.endScan() }
         }
+    }
+
+    /// Automatic checks start at :00, :15, :30 and :45. A quarter that finds a check still running is skipped.
+    private func scheduleNextRefresh(after date: Date = Date()) {
+        refreshTimer?.invalidate()
+        let next = SamplingPolicy.nextRefresh(after: date)
+        nextRefreshAt = next
+        // An absolute fire date: after sleep the overdue check runs once on wake, then the schedule resumes.
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.scheduleNextRefresh(after: max(Date(), next))
+                self.refresh()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
 
     private func endScan() {
@@ -167,6 +180,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         switch central.state {
         case .poweredOn:
             bluetoothState = .ready
+            scheduleNextRefresh()
             refresh()
         case .poweredOff: bluetoothState = .poweredOff
         case .unauthorized: bluetoothState = .unauthorized
