@@ -27,12 +27,16 @@ struct ThermometerCoreTests {
             try periodTemperatureExtremes()
             try isolatedDays()
             try periodCalendarDays()
+            try thermalScale()
+            try todayRangePosition()
+            try menuBarTemperature()
+            try batteryReplacement()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("19 test superati.")
+            print("23 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -283,6 +287,63 @@ struct ThermometerCoreTests {
                    "Anno bisestile incluso")
         try expect(HistoryPeriod.day.calendarDays(relativeTo: date(2026, 3, 30), calendar: calendar) == 1,
                    "Le 24 ore contengono un solo giorno intero")
+    }
+
+    static func thermalScale() throws {
+        func close(_ a: (red: Double, green: Double, blue: Double), _ hex: (Double, Double, Double)) -> Bool {
+            abs(a.red - hex.0 / 255) < 0.001 && abs(a.green - hex.1 / 255) < 0.001 && abs(a.blue - hex.2 / 255) < 0.001
+        }
+        try expect(close(ThermalScale.rgb(at: -20), (0x4A, 0x7F, 0xD6)) && close(ThermalScale.rgb(at: 0), (0x4A, 0x7F, 0xD6)),
+                   "Sotto lo zero il colore resta quello del gelo")
+        try expect(close(ThermalScale.rgb(at: 32), (0xCF, 0x3F, 0x33)) && close(ThermalScale.rgb(at: 50), (0xCF, 0x3F, 0x33)),
+                   "Da 32 gradi in su il colore resta quello torrido")
+        try expect(close(ThermalScale.rgb(at: 15), (0x62, 0xB3, 0x6F)), "Le temperature di casa partono dal verde")
+        try expect(close(ThermalScale.rgb(at: 12.5), (Double(0x3F + 0x62) / 2, Double(0xA7 + 0xB3) / 2, Double(0xB5 + 0x6F) / 2)),
+                   "Tra due soglie il colore è interpolato")
+    }
+
+    static func todayRangePosition() throws {
+        try expect(TodayRange.position(of: 9, minimum: 6, maximum: 12) == 0.5, "Posizione proporzionale nella giornata")
+        try expect(TodayRange.position(of: 4, minimum: 6, maximum: 12) == 0 && TodayRange.position(of: 20, minimum: 6, maximum: 12) == 1,
+                   "Valori fuori dall'intervallo restano sulla barra")
+        try expect(TodayRange.position(of: 7, minimum: 7, maximum: 7) == 0.5, "Minima uguale alla massima: indicatore al centro")
+    }
+
+    static func menuBarTemperature() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func sensor(_ placement: SensorPlacement?, temperature: Int16, age: TimeInterval) throws -> SensorSnapshot {
+            var snapshot = SensorSnapshot(id: UUID(), name: "LYWSD03MMC",
+                                          measurement: try reading(temperature, at: now.addingTimeInterval(-age)))
+            snapshot.placement = placement
+            return snapshot
+        }
+        let indoor = try sensor(nil, temperature: 2100, age: 60)
+        let staleOutdoor = try sensor(.outdoor, temperature: 500, age: SamplingPolicy.staleInterval)
+        let outdoor = try sensor(.outdoor, temperature: 940, age: 60)
+        try expect([indoor, staleOutdoor, outdoor].menuBarReading(at: now)?.temperature == 9.4,
+                   "Nella barra la temperatura del primo sensore esterno aggiornato")
+        try expect([indoor, staleOutdoor].menuBarReading(at: now) == nil, "Nessun valore vecchio nella barra")
+        try expect([indoor].menuBarReading(at: now) == nil, "Solo l'icona senza sensori esterni")
+    }
+
+    static func batteryReplacement() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func sensor(voltage: UInt16, age: TimeInterval) throws -> SensorSnapshot {
+            SensorSnapshot(id: UUID(), name: "LYWSD03MMC",
+                           measurement: try reading(voltage: voltage, at: now.addingTimeInterval(-age)))
+        }
+        let silentLow = try sensor(voltage: 2510, age: SamplingPolicy.staleInterval)
+        try expect(silentLow.needsBatteryReplacement(lastCheckFailed: true, at: now),
+                   "Sensore muto con batteria sotto la soglia: allarme")
+        try expect(!silentLow.needsBatteryReplacement(lastCheckFailed: false, at: now),
+                   "Nessun allarme se non c'è stato un controllo fallito")
+        let silentAtThreshold = try sensor(voltage: 2520, age: SamplingPolicy.staleInterval)
+        try expect(!silentAtThreshold.needsBatteryReplacement(lastCheckFailed: true, at: now), "Alla soglia esatta nessun allarme")
+        let answeringLow = try sensor(voltage: 2300, age: 60)
+        try expect(!answeringLow.needsBatteryReplacement(lastCheckFailed: true, at: now),
+                   "Nessun allarme finché il sensore risponde, anche al freddo")
+        try expect(!SensorSnapshot(id: UUID(), name: "LYWSD03MMC").needsBatteryReplacement(lastCheckFailed: true, at: now),
+                   "Nessun allarme senza misure")
     }
 
     static func historyGaps() throws {

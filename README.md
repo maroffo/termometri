@@ -53,6 +53,13 @@ Legge i sensori uno alla volta e si disconnette dopo ciascuna lettura.
 Il pannello mostra l’ora del prossimo controllo. Aggiorna avvia un controllo
 manuale e fa ripartire da quel momento l’intervallo di 15 minuti.
 
+Nel pannello il sensore esterno è in evidenza e gli altri occupano una riga ciascuno.
+Per ogni sensore una barra va dalla minima alla massima di oggi, con un punto sulla
+misura attuale; il colore segue la temperatura reale, dal blu del gelo al rosso oltre
+i 32 °C. Ora della lettura, batteria ed errori compaiono solo quando c’è un problema.
+Accanto all’icona nella barra dei menu compare la temperatura del primo sensore
+esterno, finché la sua misura non è vecchia.
+
 Seleziona un termometro per assegnargli un nome e aprire i grafici.
 Salvare un nome vuoto ripristina quello originale. Ogni sensore mantiene anche
 un identificativo breve. I problemi di connessione sono indicati per sensore;
@@ -86,6 +93,14 @@ non avviano nuove connessioni Bluetooth.
 La batteria è indicata in volt, con grafico e variazione nel periodo selezionato.
 Non viene convertita in una percentuale stimata o in giorni di autonomia.
 L’effetto dell’intervallo di lettura sull’autonomia reale non è stato misurato.
+
+Se un sensore non risponde da almeno 30 minuti, l’ultimo controllo è fallito e
+l’ultima tensione letta era sotto 2,52 V, il pannello suggerisce di sostituire la
+batteria CR2032 e l’icona nella barra dei menu diventa un avviso, finché il sensore
+non torna a rispondere. La soglia è il 40% della scala usata per la CR2032 dal firmware
+[pvvx](https://github.com/pvvx/ATC_MiThermometer) (da 2,2 a 3,0 V): sotto questo
+livello il LYWSD03MMC non garantisce connessioni affidabili. Il freddo abbassa la
+tensione, quindi un sensore esterno che continua a rispondere non fa scattare l’avviso.
 
 ## PWSweather
 
@@ -165,7 +180,8 @@ zsh test.sh
 
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
-persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici e condivisione PWSweather.
+persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello
+e condivisione PWSweather.
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
 né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
