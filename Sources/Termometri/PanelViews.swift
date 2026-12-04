@@ -12,6 +12,8 @@ struct SensorGlance: Identifiable {
     let sensor: SensorSnapshot
     let today: DailyTemperature?
     let isReading: Bool
+    /// Seen in the check in progress and waiting for its reading: an older error no longer describes it.
+    let isPending: Bool
     let error: String?
     let now: Date
 
@@ -215,7 +217,7 @@ private struct SensorNotice: View {
             if let measurement = glance.sensor.measurement, glance.needsBattery {
                 Label("Batteria probabilmente scarica: sostituisci la CR2032. Ultima lettura \(PanelFormat.moment(measurement.timestamp, relativeTo: glance.now)), \(measurement.batteryVoltage.formatted(.number.precision(.fractionLength(2)))) V.",
                       systemImage: "battery.0percent")
-            } else if glance.isReading {
+            } else if glance.isReading || glance.isPending {
                 EmptyView()
             } else if let error = glance.error {
                 Label(lastReading.map { "\(error) Ultima lettura \($0)." } ?? error, systemImage: "exclamationmark.triangle")
