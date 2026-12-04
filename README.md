@@ -15,11 +15,9 @@ SQLite di macOS, senza dipendenze esterne.
 
 ## Requisiti
 
-- macOS 13 o successivo, su Apple Silicon o Intel.
+- macOS 13 o successivo, su un Mac con Apple Silicon. I Mac Intel non sono supportati.
 - Bluetooth attivo e sensori raggiungibili dal Mac.
-- Swift 6 o successivo e Command Line Tools di Xcode per compilare la versione della propria architettura.
-  Per il pacchetto universale serve una toolchain con le librerie per entrambe
-  le architetture; lo script preferisce Xcode completo, quando disponibile.
+- Swift 6 o successivo e Command Line Tools di Xcode.
 
 Il protocollo è stato verificato su LYWSD03MMC con hardware B1.4 e firmware
 originale 2.1.1_0159. La compatibilità con altre revisioni non è garantita.
@@ -39,14 +37,8 @@ Consenti l’accesso Bluetooth quando macOS lo richiede. Fai clic sull’icona d
 termometro nella barra dei menu per vedere le letture. L’app non appare nel Dock.
 Puoi trascinare `dist/Termometri.app` nella cartella Applicazioni.
 
-Per generare un archivio universale Intel e Apple Silicon:
-
-```sh
-zsh package-universal.sh
-```
-
-Il risultato è `dist/Termometri-universal.zip`. Per installarlo su un altro Mac,
-estrai l’archivio, copia l’app in Applicazioni e aprila. Al primo avvio dovrai
+Per usarla su un altro Mac con Apple Silicon, compila lì il progetto oppure copia
+`dist/Termometri.app` nella sua cartella Applicazioni e aprila. Al primo avvio dovrai
 consentire il Bluetooth e configurare i sensori e l’eventuale condivisione.
 La firma è locale (ad hoc); l’app non è notarizzata con un certificato Developer ID.
 
