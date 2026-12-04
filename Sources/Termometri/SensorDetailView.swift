@@ -71,7 +71,7 @@ private struct SensorDetailView: View {
                         .pickerStyle(.segmented).frame(width: 220)
                     }
                     if let reading = sensor.measurement { currentReading(reading) }
-                    if let error = monitor.errors[sensorID] {
+                    if let error = monitor.errors[sensorID], !monitor.isAwaitingReading(sensorID) {
                         Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     }
                     if let error = monitor.storageError {

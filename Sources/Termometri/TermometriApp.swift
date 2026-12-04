@@ -53,8 +53,7 @@ struct ThermometersView: View {
                         sensor: sensor,
                         today: try? monitor.dailyTemperatures(for: sensor.id, days: 1, now: context.date).first,
                         isReading: monitor.activeSensorID == sensor.id,
-                        isPending: (monitor.isScanning || monitor.activeSensorID != nil)
-                            && monitor.seenThisScan.contains(sensor.id),
+                        isPending: monitor.isAwaitingReading(sensor.id),
                         error: monitor.errors[sensor.id],
                         now: context.date
                     )

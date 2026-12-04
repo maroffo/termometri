@@ -27,6 +27,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     @Published private(set) var activeSensorID: UUID?
     @Published private(set) var errors: [UUID: String] = [:]
     @Published private(set) var seenThisScan = Set<UUID>()
+    @Published private(set) var attemptedThisScan = Set<UUID>()
     @Published private(set) var nextRefreshAt: Date?
     @Published private(set) var storageError: String?
     let sharing = PWSSharing()
@@ -45,6 +46,13 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     private let cacheKey = "thermometers.v1"
     private let serviceID = CBUUID(string: "EBE0CCB0-7A0A-4B0C-8A1A-6FF2997DA3A6")
     private let measurementID = CBUUID(string: "EBE0CCC1-7A0A-4B0C-8A1A-6FF2997DA3A6")
+
+    /// Found by the check in progress and not read yet, or being read: an error left by an earlier
+    /// check no longer describes it. A reading that fails in this check shows its error at once.
+    func isAwaitingReading(_ id: UUID) -> Bool {
+        guard isScanning || activeSensorID != nil, seenThisScan.contains(id) else { return false }
+        return !attemptedThisScan.contains(id) || activeSensorID == id
+    }
 
     var canRefresh: Bool {
         bluetoothState == .ready && !isScanning && activeSensorID == nil
@@ -118,6 +126,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         }
         queue = ReadQueue()
         seenThisScan.removeAll()
+        attemptedThisScan.removeAll()
         isScanning = true
         // Repeated advertisements also let us see names omitted in the first packet.
         central.scanForPeripherals(
@@ -195,6 +204,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
             return
         }
         activeSensorID = id
+        attemptedThisScan.insert(id)
         isFinishing = false
         peripheral.delegate = self
         readTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in

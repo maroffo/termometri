@@ -12,7 +12,7 @@ struct SensorGlance: Identifiable {
     let sensor: SensorSnapshot
     let today: DailyTemperature?
     let isReading: Bool
-    /// Seen in the check in progress and waiting for its reading: an older error no longer describes it.
+    /// Found by the check in progress and waiting for its reading: an older error no longer describes it.
     let isPending: Bool
     let error: String?
     let now: Date
