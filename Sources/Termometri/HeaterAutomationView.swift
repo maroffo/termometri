@@ -12,7 +12,7 @@ struct HeaterAutomationView: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Collega Termometri al hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
+                Text("Collega Termometri all’hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
                     .font(.callout).foregroundStyle(.secondary)
                 if connection.isPaired {
                     pairedContent
@@ -76,6 +76,9 @@ struct HeaterAutomationView: View {
                 .font(.caption.monospaced()).foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
+        if let changed = connection.changedCertificate {
+            changedCertificateContent(changed)
+        }
         HStack {
             if connection.isPairing {
                 Button("Annulla") { connection.cancelPairing() }
@@ -86,6 +89,24 @@ struct HeaterAutomationView: View {
             }
             Spacer()
             Button("Dimentica il DIRIGERA") { connection.forget() }
+        }
+    }
+
+    /// Both fingerprints side by side: accepting continues the pairing with exactly the new certificate.
+    @ViewBuilder private func changedCertificateContent(_ changed: DirigeraConnection.ChangedCertificate) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Il DIRIGERA presenta un certificato diverso", systemImage: "exclamationmark.shield")
+                .font(.callout.bold()).foregroundStyle(.orange)
+            Text("Abbinato: \(Self.grouped(connection.configuration.certificateSHA256 ?? ""))")
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("Presentato ora: \(Self.grouped(changed.fingerprint))")
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("Accetta solo se hai aggiornato o sostituito il DIRIGERA e l’impronta nuova coincide con quella calcolata dal Terminale (vedi il README).")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Accetta il nuovo certificato e abbina") { connection.acceptChangedCertificate() }
+                Button("Non accettare") { connection.refuseChangedCertificate() }
+            }
         }
     }
 

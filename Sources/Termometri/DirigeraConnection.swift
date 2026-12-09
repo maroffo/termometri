@@ -1,20 +1,27 @@
 // ABOUTME: Keeps the pairing with the DIRIGERA hub, its pinned certificate and the outlet chosen for the heater
-// ABOUTME: Host, certificate fingerprint and outlet live in the preferences; the token stays in the Keychain
+// ABOUTME: The Keychain holds token, host and certificate together; the preferences hold a copy for display and the outlet
 import Combine
 import Foundation
 import ThermometerCore
 
 @MainActor
 final class DirigeraConnection: ObservableObject {
+    /// A certificate that differs from the paired one, waiting for the user to accept or refuse it.
+    struct ChangedCertificate: Equatable {
+        let host: String
+        let fingerprint: String
+    }
+
     @Published private(set) var configuration: DirigeraConfiguration
     @Published private(set) var devices: [DirigeraDevice] = []
     @Published private(set) var devicesFetchedAt: Date?
     @Published private(set) var isPairing = false
     @Published private(set) var isLoading = false
+    @Published private(set) var changedCertificate: ChangedCertificate?
     @Published private(set) var message: String
 
     static let clientName = "Termometri"
-    static let preferenceKey = "dirigera.v1"
+    nonisolated static let preferenceKey = "dirigera.v1"
     private let defaults: UserDefaults
     private let tokens: any DirigeraTokenStoring
     private let makePairingAPI: (String) throws -> any DirigeraPairingAPI
@@ -54,7 +61,39 @@ final class DirigeraConnection: ObservableObject {
     /// The chosen outlet is not among the devices of the last successful refresh.
     var isOutletMissing: Bool { configuration.outletID != nil && devicesFetchedAt != nil && outlet == nil }
 
+    /// First pairing: the hub's certificate is trusted on first use.
     func pair(host: String) {
+        pair(host: host, expectedCertificate: nil)
+    }
+
+    /// Pairs again with the hub the token belongs to, keeping the outlet. A certificate other than the paired one
+    /// stops before any token request and waits for the user's decision.
+    func repair() {
+        let saved: DirigeraSecret?
+        do {
+            saved = try tokens.read()
+        } catch {
+            message = Self.describe(error)
+            return
+        }
+        guard let host = saved?.host ?? configuration.host,
+              let pin = saved?.certificateSHA256 ?? configuration.certificateSHA256 else { return }
+        pair(host: host, expectedCertificate: pin)
+    }
+
+    /// The user compared the fingerprints and accepts the new certificate: pair with exactly that one.
+    func acceptChangedCertificate() {
+        guard let changed = changedCertificate else { return }
+        pair(host: changed.host, expectedCertificate: changed.fingerprint)
+    }
+
+    func refuseChangedCertificate() {
+        guard changedCertificate != nil else { return }
+        changedCertificate = nil
+        message = "Abbinamento annullato: il certificato attuale non è stato accettato."
+    }
+
+    private func pair(host: String, expectedCertificate: String?) {
         let api: any DirigeraPairingAPI
         let validHost: String
         do {
@@ -65,6 +104,7 @@ final class DirigeraConnection: ObservableObject {
             return
         }
         stopTask()
+        changedCertificate = nil
         isPairing = true
         message = "Premi il pulsante sotto il DIRIGERA entro due minuti."
         let generation = generation
@@ -74,11 +114,15 @@ final class DirigeraConnection: ObservableObject {
             let credentials: DirigeraCredentials
             do {
                 credentials = try await DirigeraPairing.pair(api: api, name: Self.clientName,
+                                                             expectedCertificate: expectedCertificate,
                                                              timeout: timeout, pollInterval: pollInterval)
             } catch {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.isPairing = false
                 self.task = nil
+                if case .certificateChanged(let fingerprint)? = error as? DirigeraError {
+                    self.changedCertificate = ChangedCertificate(host: validHost, fingerprint: fingerprint)
+                }
                 self.message = Self.describe(error)
                 return
             }
@@ -86,7 +130,8 @@ final class DirigeraConnection: ObservableObject {
             self.isPairing = false
             self.task = nil
             do {
-                try self.tokens.save(credentials.token)
+                try self.tokens.save(DirigeraSecret(token: credentials.token, host: validHost,
+                                                    certificateSHA256: credentials.certificateSHA256))
             } catch {
                 self.message = Self.describe(error)
                 return
@@ -94,17 +139,13 @@ final class DirigeraConnection: ObservableObject {
             // The outlet stays chosen: the next refresh tells whether the paired hub still has it.
             self.configuration = DirigeraConfiguration(host: validHost, certificateSHA256: credentials.certificateSHA256,
                                                        outletID: self.configuration.outletID)
+            self.devices = []
+            self.devicesFetchedAt = nil
             self.hub = nil
             self.persist()
             self.message = "Abbinato al DIRIGERA \(validHost)."
             self.refresh()
         }
-    }
-
-    /// Pairs again with the saved address, keeping the chosen outlet: for a new certificate or a revoked token.
-    func repair() {
-        guard let host = configuration.host else { return }
-        pair(host: host)
     }
 
     func cancelPairing() {
@@ -114,17 +155,21 @@ final class DirigeraConnection: ObservableObject {
     }
 
     func refresh() {
-        guard isPaired, !isPairing, let host = configuration.host, let pin = configuration.certificateSHA256 else { return }
+        guard isPaired, !isPairing else { return }
         let api: any DirigeraHubAPI
-        if let hub {
+        let host: String
+        if let hub, let current = configuration.host {
             api = hub
+            host = current
         } else {
             do {
-                guard let token = try tokens.read() else {
+                guard let secret = try tokens.read() else {
                     message = DirigeraTokenError.missing.errorDescription ?? ""
                     return
                 }
-                api = try makeHubAPI(host, pin, token)
+                // Host and certificate come from the Keychain item, never from the editable preferences.
+                api = try makeHubAPI(secret.host, secret.certificateSHA256, secret.token)
+                host = secret.host
             } catch {
                 message = Self.describe(error)
                 return
@@ -173,6 +218,7 @@ final class DirigeraConnection: ObservableObject {
         configuration = DirigeraConfiguration()
         devices = []
         devicesFetchedAt = nil
+        changedCertificate = nil
         hub = nil
         defaults.removeObject(forKey: Self.preferenceKey)
         message = "Nessun DIRIGERA abbinato."
