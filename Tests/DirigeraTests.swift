@@ -1,6 +1,7 @@
 // ABOUTME: Tests for the DIRIGERA client (PKCE, requests, certificate pin, pairing) and the app's hub connection
 // ABOUTME: No network or Keychain: HTTP goes through a URLProtocol stub, the token store lives in memory
 import Foundation
+import Security
 import ThermometerCore
 
 private struct DirigeraTestFailure: Error, CustomStringConvertible {
@@ -9,6 +10,15 @@ private struct DirigeraTestFailure: Error, CustomStringConvertible {
 
 private func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() { throw DirigeraTestFailure(description: message) }
+}
+
+private func expectError<T>(_ expected: DirigeraError, _ label: String, _ body: () async throws -> T) async throws {
+    do {
+        _ = try await body()
+        throw DirigeraTestFailure(description: "\(label): no error, expected \(expected)")
+    } catch let error as DirigeraError {
+        try check(error == expected, "\(label): got \(error), expected \(expected)")
+    }
 }
 
 /// Synthetic hub reply shaped like GET /v1/devices: a gateway, an outlet and its energy meter.
@@ -23,27 +33,38 @@ private let devicesJSON = """
 ]
 """
 
+/// Two self-signed certificates (openssl, P-256) and their SHA-256 as computed by `shasum -a 256` on the DER.
+private let certificateA = Data(base64Encoded: "MIIBYTCCAQagAwIBAgIUIeLwu7ZJbqny9e3kC3mk0pKbTpEwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLaHViLWEubG9jYWwwHhcNMjYxMjA5MTMzOTAwWhcNMzYxMjA2MTMzOTAwWjAWMRQwEgYDVQQDDAtodWItYS5sb2NhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABK3CIX5RJkQpgLVNbFW73ZZ6NRwluRB1tRUh0sOMtxm0YM0fmI91M4RJL288uDWiZWb2RiYFUbRwGyxHPCW+NKqjMjAwMB0GA1UdDgQWBBQNQVQJnSjXqdxQ2iCExZMiuT79HzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQC8ZTN3HUobjwQyeqtbiPCIvRQfXZUiyYj/+3v+Vq5ERQIhAPqQSpjCw1khPCc8/ECMg9UpzG+OYEbGB/T6MQrI4HdH")!
+private let certificateB = Data(base64Encoded: "MIIBXzCCAQagAwIBAgIUS+Jdz03mBgCOTO4sI3GyuatqT6gwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLaHViLWIubG9jYWwwHhcNMjYxMjA5MTMzOTAwWhcNMzYxMjA2MTMzOTAwWjAWMRQwEgYDVQQDDAtodWItYi5sb2NhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBBdQcWN7CaSDctj8RSSRwDrc/rNs6gCp77OttZxKaxwbgfCBr+rLQSpyP5NKsMJiDE7OUvzdr5GRnoe/IXMwMejMjAwMB0GA1UdDgQWBBQYaFS5Tbj6dpOjRnAGAmLQBqYujDAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIEYrWk26usU5KfMZKwxtQnIjYKqCIcBg6ZgEiJz1+94ZAiAYUHtn9Ne9HgoPv6Mw1z4ul1CJ49vG+qQQXPQzgpXcQA==")!
+private let fingerprintA = "2e5986a13ad1af3d1697048da39ade20a694b229bed46dad5d7f87008127ee2a"
+
+// MARK: HTTP stub
+
+private enum StubReply {
+    case status(Int, String)
+    case transportFailure
+    case redirect(toHost: String)
+}
+
 private final class StubState: @unchecked Sendable {
     private let lock = NSLock()
-    private var replies: [(Int, Data)] = []
-    private var failTransport = false
+    private var replies: [StubReply] = []
     private var requests: [URLRequest] = []
 
-    func reset(replies: [(Int, String)], failTransport: Bool = false) {
-        lock.lock(); defer { lock.unlock() }
-        self.replies = replies.map { ($0.0, Data($0.1.utf8)) }
-        self.failTransport = failTransport
-        requests = []
+    func reset(_ replies: [StubReply]) {
+        lock.withLock {
+            self.replies = replies
+            requests = []
+        }
     }
-    func next(for request: URLRequest) -> (Int, Data)? {
-        lock.lock(); defer { lock.unlock() }
-        requests.append(request)
-        if failTransport { return nil }
-        return replies.isEmpty ? (500, Data()) : replies.removeFirst()
+    func next(for request: URLRequest) -> StubReply {
+        lock.withLock {
+            requests.append(request)
+            return replies.isEmpty ? .status(500, "") : replies.removeFirst()
+        }
     }
     func recorded() -> [URLRequest] {
-        lock.lock(); defer { lock.unlock() }
-        return requests
+        lock.withLock { requests }
     }
 }
 
@@ -52,57 +73,145 @@ private final class DirigeraHTTPStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let (status, body) = Self.state.next(for: request) else {
+        switch Self.state.next(for: request) {
+        case .transportFailure:
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
-            return
+        case .status(let status, let body):
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        case .redirect(let host):
+            var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            components.host = host
+            var next = request
+            next.url = components.url
+            let response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": components.url!.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            // Refused redirects end with the 302 itself, which the protocol must still deliver.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
 }
 
-private func stubbedClient(host: String = "hub.local", pinned: String? = nil) throws -> DirigeraClient {
+private func stubConfiguration() -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [DirigeraHTTPStub.self]
-    return try DirigeraClient(host: host, pinnedFingerprint: pinned, configuration: configuration)
+    return configuration
 }
 
-/// Scripted hub for pairing and for the app connection: no HTTP at all.
-private final class FakeAPI: DirigeraAPI, @unchecked Sendable {
-    private let lock = NSLock()
-    private var tokenReplies: [String?]
-    private var deviceReply: Result<[DirigeraDevice], DirigeraError>
-    private let fingerprint: String?
-    private(set) var codeRequests = 0
+// MARK: TLS challenge fixtures
 
-    init(tokenReplies: [String?], devices: Result<[DirigeraDevice], DirigeraError> = .success([]),
-         fingerprint: String? = "ab12") {
-        self.tokenReplies = tokenReplies
-        self.deviceReply = devices
-        self.fingerprint = fingerprint
+private final class TrustSpace: URLProtectionSpace, @unchecked Sendable {
+    private let trust: SecTrust?
+    init(certificate: Data?, method: String = NSURLAuthenticationMethodServerTrust) {
+        if let certificate, let parsed = SecCertificateCreateWithData(nil, certificate as CFData) {
+            var made: SecTrust?
+            SecTrustCreateWithCertificates(parsed, SecPolicyCreateSSL(true, "hub.local" as CFString), &made)
+            trust = made
+        } else {
+            trust = nil
+        }
+        super.init(host: "hub.local", port: 8443, protocol: "https", realm: nil, authenticationMethod: method)
     }
-    var observedFingerprint: String? { fingerprint }
-    func setDevices(_ reply: Result<[DirigeraDevice], DirigeraError>) {
-        lock.withLock { deviceReply = reply }
+    required init?(coder: NSCoder) { nil }
+    override var serverTrust: SecTrust? { trust }
+}
+
+private final class ChallengeSender: NSObject, URLAuthenticationChallengeSender {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
+}
+
+// MARK: Fakes
+
+private actor Gate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { continuation = $0 }
     }
+    func open() {
+        isOpen = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private struct TokenPoll: Equatable {
+    let code: String
+    let verifier: String
+    let name: String
+}
+
+/// Scripted hub during pairing: records what the pairing sends.
+private final class FakePairing: DirigeraPairingAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [Result<DirigeraCredentials?, DirigeraError>]
+    private let gate: Gate?
+    private var recordedChallenges: [String] = []
+    private var recordedPolls: [TokenPoll] = []
+    private var finishedCount = 0
+
+    init(_ replies: [Result<DirigeraCredentials?, DirigeraError>], gate: Gate? = nil) {
+        self.replies = replies
+        self.gate = gate
+    }
+    var challenges: [String] { lock.withLock { recordedChallenges } }
+    var polls: [TokenPoll] { lock.withLock { recordedPolls } }
+    var finished: Int { lock.withLock { finishedCount } }
+
     func requestCode(challenge: String) async throws -> String {
-        lock.withLock { codeRequests += 1 }
+        lock.withLock { recordedChallenges.append(challenge) }
         return "code-1"
     }
-    func requestToken(code: String, verifier: String, name: String) async throws -> String? {
-        lock.withLock { tokenReplies.isEmpty ? nil : tokenReplies.removeFirst() }
+    func requestToken(code: String, verifier: String, name: String) async throws -> DirigeraCredentials? {
+        lock.withLock { recordedPolls.append(TokenPoll(code: code, verifier: verifier, name: name)) }
+        if let gate { await gate.wait() }
+        let reply = lock.withLock { () -> Result<DirigeraCredentials?, DirigeraError> in
+            finishedCount += 1
+            return replies.isEmpty ? .success(nil) : replies.removeFirst()
+        }
+        return try reply.get()
     }
-    func devices(token: String) async throws -> [DirigeraDevice] {
-        try lock.withLock { try deviceReply.get() }
+}
+
+private final class FakeHub: DirigeraHubAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var reply: Result<[DirigeraDevice], DirigeraError>
+    init(_ reply: Result<[DirigeraDevice], DirigeraError>) { self.reply = reply }
+    func set(_ reply: Result<[DirigeraDevice], DirigeraError>) { lock.withLock { self.reply = reply } }
+    func devices() async throws -> [DirigeraDevice] { try lock.withLock { try reply.get() } }
+}
+
+private struct HubCall: Equatable {
+    let host: String
+    let pin: String
+    let token: String
+}
+
+/// Hands out the scripted pairing and hub, and records what the connection asked for.
+private final class Factories {
+    var pairing: FakePairing
+    let hub: FakeHub
+    var pairingHosts: [String] = []
+    var hubCalls: [HubCall] = []
+
+    init(pairing: FakePairing, hub: FakeHub = FakeHub(.success([]))) {
+        self.pairing = pairing
+        self.hub = hub
     }
 }
 
 private final class MemoryTokens: DirigeraTokenStoring {
     var token: String?
     var fail = false
+    var failDelete = false
     func read() throws -> String? {
         if fail { throw DirigeraTokenError.unavailable }
         return token
@@ -112,10 +221,19 @@ private final class MemoryTokens: DirigeraTokenStoring {
         self.token = token
     }
     func delete() throws {
-        if fail { throw DirigeraTokenError.unavailable }
+        if fail || failDelete { throw DirigeraTokenError.deleteFailed }
         token = nil
     }
 }
+
+private final class FakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_000_000)
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current += seconds } }
+}
+
+private let credentials = DirigeraCredentials(token: "secret-token", certificateSHA256: "ab12")
 
 @main
 struct DirigeraTests {
@@ -126,12 +244,16 @@ struct DirigeraTests {
             try requestShapes()
             try hostValidation()
             try certificatePin()
-            try await clientStatusMapping()
-            try await pairing()
+            try requestGuard()
+            try await pairingClientStatus()
+            try await hubClientStatus()
+            try await pairingFlow()
             try await connectionPairing()
             try await connectionFailures()
-            try await connectionOutletAndForget()
-            print("10 test DIRIGERA superati, nessuna rete e nessun accesso al Portachiavi reale.")
+            try await connectionRepairAndOutlet()
+            try await connectionCancellation()
+            try await connectionForget()
+            print("14 test DIRIGERA superati, nessuna rete e nessun accesso al Portachiavi reale.")
         } catch {
             print("Test DIRIGERA non superato: \(error)")
             exit(1)
@@ -160,27 +282,38 @@ struct DirigeraTests {
         try check(meter?.activePower == 880.25 && meter?.totalEnergy == 0.125, "meter readings")
         try check(meter?.isReachable == false, "meter reachability")
         try check(devices[0].isOn == nil && devices[0].activePower == nil, "gateway has no switch or meter")
+
+        let sparse = try DirigeraDevice.decodeList(Data("""
+        [{"id": "c_1", "deviceType": "outlet", "attributes": {"customName": "  ", "model": "MSS315"}},
+         {"id": "c_2", "deviceType": "electricalSensor", "attributes": {}}]
+        """.utf8))
+        try check(sparse[0].name == "MSS315", "blank name falls back to the model, got \(sparse[0].name)")
+        try check(sparse[1].name == "electricalSensor", "no name nor model falls back to the type")
+        try check(!sparse[0].isReachable, "missing reachability means unreachable")
+        try check(sparse.meter(for: sparse[0]) == nil, "an outlet without relation has no meter")
+
         do {
             _ = try DirigeraDevice.decodeList(Data("{\"not\":\"a list\"}".utf8))
             throw DirigeraTestFailure(description: "an object must not decode as a device list")
-        } catch DirigeraError.unexpectedResponse {}
+        } catch DirigeraError.malformedResponse {}
     }
 
     static func requestShapes() throws {
-        let authorize = try DirigeraClient.authorizeRequest(host: "hub.local", challenge: "abc-_")
+        let authorize = try DirigeraRequests.authorize(host: "hub.local", challenge: "abc-_")
         try check(authorize.httpMethod == "GET", "authorize method")
         try check(authorize.url?.absoluteString ==
                   "https://hub.local:8443/v1/oauth/authorize?audience=homesmart.local&response_type=code&code_challenge=abc-_&code_challenge_method=S256",
                   "authorize URL \(authorize.url?.absoluteString ?? "-")")
 
-        let token = try DirigeraClient.tokenRequest(host: "hub.local", code: "c+d", verifier: "v1", name: "Termometri")
+        let token = try DirigeraRequests.token(host: "hub.local", code: "c+d", verifier: "v1", name: "Termometri")
         try check(token.httpMethod == "POST", "token method")
         try check(token.url?.absoluteString == "https://hub.local:8443/v1/oauth/token", "token URL")
         try check(token.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded", "token content type")
         let body = String(data: token.httpBody ?? Data(), encoding: .utf8) ?? ""
         try check(body == "code=c%2Bd&name=Termometri&grant_type=authorization_code&code_verifier=v1", "token body \(body)")
+        try check(token.value(forHTTPHeaderField: "Authorization") == nil, "pairing requests carry no token")
 
-        let devices = try DirigeraClient.devicesRequest(host: "192.168.1.19", token: "secret-token")
+        let devices = try DirigeraRequests.devices(host: "192.168.1.19", token: "secret-token")
         try check(devices.httpMethod == "GET", "devices method")
         try check(devices.url?.absoluteString == "https://192.168.1.19:8443/v1/devices", "devices URL")
         try check(devices.value(forHTTPHeaderField: "Authorization") == "Bearer secret-token", "devices authorization")
@@ -191,19 +324,23 @@ struct DirigeraTests {
 
     static func hostValidation() throws {
         for host in ["hub.local", "gw2-abc123.local", "192.168.1.19", " hub.local "] {
-            _ = try DirigeraClient.authorizeRequest(host: host, challenge: "x")
+            _ = try DirigeraRequests.authorize(host: host, challenge: "x")
         }
-        for host in ["", "https://hub.local", "hub.local/v1", "hub.local:8443", "hub local", "hub.local?x=1", "user@hub"] {
+        let rejected = ["", "https://hub.local", "hub.local/v1", "hub.local:8443", "hub local", "hub.local?x=1",
+                        "user@hub", ".hub", "-hub", String(repeating: "a", count: 254)]
+        for host in rejected {
             do {
-                _ = try DirigeraClient.authorizeRequest(host: host, challenge: "x")
-                throw DirigeraTestFailure(description: "host \"\(host)\" must be rejected")
+                _ = try DirigeraRequests.validatedHost(host)
+                throw DirigeraTestFailure(description: "host \"\(host.prefix(20))\" must be rejected")
             } catch DirigeraError.invalidAddress {}
         }
+        _ = try DirigeraRequests.validatedHost(String(repeating: "a", count: 253))
     }
 
     static func certificatePin() throws {
-        let fingerprint = DirigeraTrust.fingerprint(of: Data("abc".utf8))
-        try check(fingerprint == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 hex")
+        try check(DirigeraTrust.fingerprint(of: Data("abc".utf8))
+                  == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 hex")
+        try check(DirigeraTrust.fingerprint(of: certificateA) == fingerprintA, "fixture A fingerprint matches shasum")
 
         // Pairing: the first certificate is remembered, every later one must match it.
         var decision = DirigeraTrust.evaluate(fingerprint: "aa", pinned: nil, observed: nil)
@@ -216,84 +353,171 @@ struct DirigeraTests {
         try check(DirigeraTrust.evaluate(fingerprint: "aa", pinned: "aa", observed: nil).accept, "pinned certificate")
         try check(!DirigeraTrust.evaluate(fingerprint: "bb", pinned: "aa", observed: nil).accept, "other certificate")
         try check(DirigeraTrust.evaluate(fingerprint: "AA", pinned: "aa", observed: nil).accept, "hex case is irrelevant")
+
+        // A failed request: a refused certificate always wins, then cancellation, then "unreachable".
+        try check(DirigeraTrust.transportError(refusedCertificate: true, cancelled: false) as? DirigeraError
+                  == .certificateMismatch, "refused certificate")
+        try check(DirigeraTrust.transportError(refusedCertificate: true, cancelled: true) as? DirigeraError
+                  == .certificateMismatch, "refused certificate while cancelled")
+        try check(DirigeraTrust.transportError(refusedCertificate: false, cancelled: true) is CancellationError,
+                  "cancellation")
+        try check(DirigeraTrust.transportError(refusedCertificate: false, cancelled: false) as? DirigeraError
+                  == .unreachable, "plain transport failure")
     }
 
-    static func clientStatusMapping() async throws {
-        let state = DirigeraHTTPStub.state
-        let client = try stubbedClient()
+    /// The delegate that guards every request, called directly with real certificates: no TLS, no Keychain.
+    static func requestGuard() throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: URL(string: "https://hub.local:8443/v1/devices")!)
+        func challenge(_ space: URLProtectionSpace) -> URLAuthenticationChallenge {
+            URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+                                       failureResponse: nil, error: nil, sender: ChallengeSender())
+        }
+        func run(_ requestGuard: DirigeraRequestGuard, _ space: URLProtectionSpace)
+            -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            var outcome: (URLSession.AuthChallengeDisposition, URLCredential?) = (.rejectProtectionSpace, nil)
+            requestGuard.urlSession(session, task: task, didReceive: challenge(space)) { outcome = ($0, $1) }
+            return outcome
+        }
 
-        state.reset(replies: [(200, "{\"code\":\"code-9\"}")])
+        let pinned = DirigeraPin(pinned: fingerprintA)
+        let match = DirigeraRequestGuard(pin: pinned)
+        var outcome = run(match, TrustSpace(certificate: certificateA))
+        try check(outcome.0 == .useCredential && outcome.1 != nil && !match.refusedCertificate, "pinned certificate accepted")
+        let mismatch = DirigeraRequestGuard(pin: pinned)
+        outcome = run(mismatch, TrustSpace(certificate: certificateB))
+        try check(outcome.0 == .cancelAuthenticationChallenge && outcome.1 == nil, "other certificate refused")
+        try check(mismatch.refusedCertificate && !match.refusedCertificate, "refusal belongs to its own request")
+
+        // Pairing: the first certificate seen becomes the only acceptable one for this client.
+        let pairing = DirigeraPin(pinned: nil)
+        let first = DirigeraRequestGuard(pin: pairing)
+        outcome = run(first, TrustSpace(certificate: certificateA))
+        try check(outcome.0 == .useCredential && pairing.observedFingerprint == fingerprintA, "first certificate pinned")
+        let second = DirigeraRequestGuard(pin: pairing)
+        outcome = run(second, TrustSpace(certificate: certificateB))
+        try check(outcome.0 == .cancelAuthenticationChallenge && second.refusedCertificate, "second certificate refused")
+        try check(pairing.observedFingerprint == fingerprintA, "the first certificate stays pinned")
+
+        let noTrust = DirigeraRequestGuard(pin: pinned)
+        outcome = run(noTrust, TrustSpace(certificate: nil))
+        try check(outcome.0 == .performDefaultHandling, "server trust challenge without a trust object")
+        let basic = DirigeraRequestGuard(pin: pinned)
+        outcome = run(basic, TrustSpace(certificate: certificateA, method: NSURLAuthenticationMethodHTTPBasic))
+        try check(outcome.0 == .performDefaultHandling && !basic.refusedCertificate, "other challenges use the default")
+    }
+
+    static func pairingClientStatus() async throws {
+        let state = DirigeraHTTPStub.state
+        let client = try DirigeraPairingClient(host: "hub.local", configuration: stubConfiguration())
+
+        state.reset([.status(200, "{\"code\":\"code-9\"}")])
         let code = try await client.requestCode(challenge: "abc")
         try check(code == "code-9", "authorization code")
+        state.reset([.status(500, "")])
+        try await expectError(.unexpectedResponse(500), "authorize 500") { try await client.requestCode(challenge: "abc") }
+        state.reset([.status(200, "{\"code\":5}")])
+        try await expectError(.malformedResponse, "authorize malformed") { try await client.requestCode(challenge: "abc") }
 
-        state.reset(replies: [(403, "{\"error\":\"Forbidden\"}"), (200, "{\"access_token\":\"secret-token\"}")])
+        state.reset([.status(403, "{\"error\":\"Forbidden\"}")])
         let waiting = try await client.requestToken(code: "code-9", verifier: "v", name: "Termometri")
         try check(waiting == nil, "403 means the button was not pressed yet")
-        let token = try await client.requestToken(code: "code-9", verifier: "v", name: "Termometri")
-        try check(token == "secret-token", "token after the button")
+        for status in [400, 500] {
+            state.reset([.status(status, "")])
+            try await expectError(.unexpectedResponse(status), "token \(status)") {
+                try await client.requestToken(code: "code-9", verifier: "v", name: "Termometri")
+            }
+        }
+        for body in ["{}", "{\"access_token\":\"\"}"] {
+            state.reset([.status(200, body)])
+            try await expectError(.malformedResponse, "token body \(body)") {
+                try await client.requestToken(code: "code-9", verifier: "v", name: "Termometri")
+            }
+        }
+        // The stub has no TLS, so no certificate was ever seen: a token alone must not become a pairing.
+        state.reset([.status(200, "{\"access_token\":\"secret-token\"}")])
+        try await expectError(.missingCertificate, "token without certificate") {
+            try await client.requestToken(code: "code-9", verifier: "v", name: "Termometri")
+        }
+    }
 
-        state.reset(replies: [(200, devicesJSON)])
-        let devices = try await client.devices(token: "secret-token")
+    static func hubClientStatus() async throws {
+        let state = DirigeraHTTPStub.state
+        let client = try DirigeraHubClient(host: "hub.local", pinnedFingerprint: "aa", token: "secret-token",
+                                           configuration: stubConfiguration())
+
+        state.reset([.status(200, devicesJSON)])
+        let devices = try await client.devices()
         try check(devices.count == 3, "devices through the client")
         try check(state.recorded().first?.value(forHTTPHeaderField: "Authorization") == "Bearer secret-token",
                   "bearer token sent")
 
-        for (status, expected) in [(401, DirigeraError.unauthorized), (500, .unexpectedResponse(500))] {
-            state.reset(replies: [(status, "")])
-            do {
-                _ = try await client.devices(token: "secret-token")
-                throw DirigeraTestFailure(description: "HTTP \(status) must fail")
-            } catch let error as DirigeraError {
-                try check(error == expected, "HTTP \(status) maps to \(expected), got \(error)")
-                try check(!(error.errorDescription ?? "").contains("secret-token"), "token in error text")
-            }
+        for (reply, expected) in [(StubReply.status(401, ""), DirigeraError.unauthorized),
+                                  (.status(500, ""), .unexpectedResponse(500)),
+                                  (.status(200, "{}"), .malformedResponse),
+                                  (.transportFailure, .unreachable)] {
+            state.reset([reply])
+            try await expectError(expected, "devices \(reply)") { try await client.devices() }
         }
 
-        state.reset(replies: [], failTransport: true)
-        do {
-            _ = try await client.devices(token: "secret-token")
-            throw DirigeraTestFailure(description: "transport failure must fail")
-        } catch let error as DirigeraError {
-            try check(error == .unreachable, "transport failure maps to unreachable, got \(error)")
-        }
-
-        state.reset(replies: [(200, "{\"code\":5}")])
-        do {
-            _ = try await client.requestCode(challenge: "abc")
-            throw DirigeraTestFailure(description: "a malformed code must fail")
-        } catch DirigeraError.unexpectedResponse {}
+        state.reset([.redirect(toHost: "evil.example"), .status(200, devicesJSON)])
+        try await expectError(.unexpectedResponse(302), "redirect") { try await client.devices() }
+        try check(state.recorded().compactMap { $0.url?.host } == ["hub.local"], "the redirect was followed")
     }
 
-    static func pairing() async throws {
-        let api = FakeAPI(tokenReplies: [nil, nil, "secret-token"])
-        let credentials = try await DirigeraPairing.pair(api: api, name: "Termometri", timeout: 2, pollInterval: 0.01)
-        try check(credentials.token == "secret-token" && credentials.certificateSHA256 == "ab12", "pairing result")
-        try check(api.codeRequests == 1, "one authorization code per pairing")
+    static func pairingFlow() async throws {
+        let api = FakePairing([.success(nil), .success(nil), .success(credentials)])
+        let result = try await DirigeraPairing.pair(api: api, name: "Termometri", timeout: 2, pollInterval: 0.001)
+        try check(result == credentials, "pairing result")
+        try check(api.challenges.count == 1 && api.polls.count == 3, "one code, three polls")
+        let verifier = api.polls[0].verifier
+        try check(api.challenges[0] == DirigeraPKCE.challenge(for: verifier), "challenge derived from the verifier")
+        try check(api.polls.allSatisfy { $0 == TokenPoll(code: "code-1", verifier: verifier, name: "Termometri") },
+                  "every poll sends the hub's code, the same verifier and the app name")
 
+        // Ten seconds, a poll every two: attempts at 0, 2, 4, 6, 8 and 10, then the timeout.
+        let clock = FakeClock()
+        let silent = FakePairing([])
         do {
-            _ = try await DirigeraPairing.pair(api: FakeAPI(tokenReplies: []), name: "Termometri",
-                                               timeout: 0.1, pollInterval: 0.01)
+            _ = try await DirigeraPairing.pair(api: silent, name: "Termometri", timeout: 10, pollInterval: 2,
+                                               now: { clock.now }, sleep: { clock.advance($0) })
             throw DirigeraTestFailure(description: "pairing without the button must time out")
         } catch DirigeraError.pairingTimeout {}
+        try check(silent.polls.count == 6, "polls before the timeout: \(silent.polls.count)")
 
-        do {
-            _ = try await DirigeraPairing.pair(api: FakeAPI(tokenReplies: ["secret-token"], fingerprint: nil),
-                                               name: "Termometri", timeout: 1, pollInterval: 0.01)
-            throw DirigeraTestFailure(description: "pairing without a certificate must fail")
-        } catch DirigeraError.missingCertificate {}
+        try await expectError(.unexpectedResponse(500), "hub error during pairing") {
+            try await DirigeraPairing.pair(api: FakePairing([.failure(.unexpectedResponse(500))]),
+                                           name: "Termometri", timeout: 10, pollInterval: 0.001)
+        }
     }
+
+    // MARK: Connection
 
     @MainActor
-    fileprivate static func makeConnection(api: FakeAPI, tokens: MemoryTokens, defaults: UserDefaults) -> DirigeraConnection {
-        DirigeraConnection(defaults: defaults, tokens: tokens, makeAPI: { _, _ in api },
-                           pairingTimeout: 1, pollInterval: 0.01)
+    fileprivate static func makeConnection(_ factories: Factories, tokens: MemoryTokens,
+                                           defaults: UserDefaults) -> DirigeraConnection {
+        DirigeraConnection(
+            defaults: defaults, tokens: tokens,
+            makePairingAPI: { host in
+                factories.pairingHosts.append(host)
+                return factories.pairing
+            },
+            makeHubAPI: { host, pin, token in
+                factories.hubCalls.append(HubCall(host: host, pin: pin, token: token))
+                return factories.hub
+            },
+            pairingTimeout: 1, pollInterval: 0.01)
     }
 
-    static func freshDefaults() -> UserDefaults {
-        let name = "DirigeraTests.\(UUID().uuidString)"
+    /// One fixed suite, emptied before and after each use: macOS keeps an empty plist per suite name, so a new
+    /// name per test would leave a file behind on every run.
+    static func withDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
+        let name = "local.max.Termometri.DirigeraTests"
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
-        return defaults
+        defer { defaults.removePersistentDomain(forName: name) }
+        try await body(defaults)
     }
 
     static func waitUntil(_ condition: @MainActor () -> Bool) async throws {
@@ -307,86 +531,186 @@ struct DirigeraTests {
     @MainActor
     static func connectionPairing() async throws {
         let devices = try DirigeraDevice.decodeList(Data(devicesJSON.utf8))
-        let api = FakeAPI(tokenReplies: [nil, "secret-token"], devices: .success(devices))
-        let tokens = MemoryTokens()
-        let defaults = freshDefaults()
-        let connection = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        try check(!connection.isPaired, "a new connection is not paired")
+        try await withDefaults { defaults in
+            let factories = Factories(pairing: FakePairing([.success(nil), .success(credentials)]),
+                                      hub: FakeHub(.success(devices)))
+            let tokens = MemoryTokens()
+            let connection = makeConnection(factories, tokens: tokens, defaults: defaults)
+            try check(!connection.isPaired, "a new connection is not paired")
 
-        connection.pair(host: " hub.local ")
-        try check(connection.isPairing, "pairing in progress")
-        try await waitUntil { !connection.isPairing && !connection.devices.isEmpty }
-        try check(connection.isPaired, "paired after the button")
-        try check(connection.configuration.host == "hub.local", "host trimmed and saved")
-        try check(connection.configuration.certificateSHA256 == "ab12", "certificate pinned")
-        try check(tokens.token == "secret-token", "token in the store")
-        try check(connection.outlets.map(\.id) == ["bbbb_1"], "outlets listed")
-        try check(!connection.message.contains("secret-token"), "token never shown")
+            connection.pair(host: " hub.local ")
+            try check(connection.isPairing, "pairing in progress")
+            try await waitUntil { !connection.isPairing && connection.devicesFetchedAt != nil }
+            try check(factories.pairingHosts == ["hub.local"], "pairing client for the trimmed host")
+            try check(factories.hubCalls == [HubCall(host: "hub.local", pin: "ab12", token: "secret-token")],
+                      "hub client bound to the pinned certificate and the new token: \(factories.hubCalls)")
+            try check(connection.isPaired && connection.configuration.host == "hub.local", "host saved")
+            try check(connection.configuration.certificateSHA256 == "ab12", "certificate pinned")
+            try check(tokens.token == "secret-token", "token in the store")
+            try check(connection.outlets.map(\.id) == ["bbbb_1"], "outlets listed")
 
-        let reloaded = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        try check(reloaded.isPaired && reloaded.configuration.host == "hub.local", "configuration survives a restart")
+            connection.refresh()
+            try await waitUntil { !connection.isLoading }
+            try check(factories.hubCalls.count == 1, "the hub client is reused between refreshes")
+
+            let reloaded = makeConnection(factories, tokens: tokens, defaults: defaults)
+            try check(reloaded.isPaired && reloaded.configuration.host == "hub.local", "configuration survives a restart")
+        }
     }
 
     @MainActor
     static func connectionFailures() async throws {
-        // Button never pressed: nothing is saved.
-        let tokens = MemoryTokens()
-        let defaults = freshDefaults()
-        let silent = makeConnection(api: FakeAPI(tokenReplies: []), tokens: tokens, defaults: defaults)
-        silent.pair(host: "hub.local")
-        try await waitUntil { !silent.isPairing }
-        try check(!silent.isPaired && tokens.token == nil, "timeout saves nothing")
-        try check(silent.message == DirigeraError.pairingTimeout.errorDescription, "timeout message")
+        try await withDefaults { defaults in
+            // Button never pressed: nothing is saved.
+            let tokens = MemoryTokens()
+            let silent = makeConnection(Factories(pairing: FakePairing([])), tokens: tokens, defaults: defaults)
+            silent.pair(host: "hub.local")
+            try await waitUntil { !silent.isPairing }
+            try check(!silent.isPaired && tokens.token == nil, "timeout saves nothing")
+            try check(silent.message == DirigeraError.pairingTimeout.errorDescription, "timeout message")
 
-        // Invalid address: refused before any request.
-        let api = FakeAPI(tokenReplies: ["secret-token"])
-        let invalid = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        invalid.pair(host: "https://hub.local")
-        try check(!invalid.isPairing && api.codeRequests == 0, "invalid address refused at once")
-        try check(invalid.message == DirigeraError.invalidAddress.errorDescription, "invalid address message")
+            // Invalid address: refused before any client exists.
+            let factories = Factories(pairing: FakePairing([.success(credentials)]))
+            let invalid = makeConnection(factories, tokens: tokens, defaults: defaults)
+            invalid.pair(host: "https://hub.local")
+            try check(!invalid.isPairing && factories.pairingHosts.isEmpty, "invalid address refused at once")
+            try check(invalid.message == DirigeraError.invalidAddress.errorDescription, "invalid address message")
 
-        // Keychain refuses the token: the pairing is not kept.
-        let lockedTokens = MemoryTokens()
-        lockedTokens.fail = true
-        let locked = makeConnection(api: FakeAPI(tokenReplies: ["secret-token"]), tokens: lockedTokens, defaults: defaults)
-        locked.pair(host: "hub.local")
-        try await waitUntil { !locked.isPairing }
-        try check(!locked.isPaired, "no pairing without a stored token")
-        try check(locked.message == DirigeraTokenError.unavailable.errorDescription, "keychain message")
+            // Keychain refuses the token: the pairing is not kept.
+            let lockedTokens = MemoryTokens()
+            lockedTokens.fail = true
+            let locked = makeConnection(Factories(pairing: FakePairing([.success(credentials)])),
+                                        tokens: lockedTokens, defaults: defaults)
+            locked.pair(host: "hub.local")
+            try await waitUntil { !locked.isPairing }
+            try check(!locked.isPaired, "no pairing without a stored token")
+            try check(locked.message == DirigeraTokenError.unavailable.errorDescription, "keychain message")
+        }
 
-        // A revoked token keeps the configuration and asks for a new pairing.
-        let revokedAPI = FakeAPI(tokenReplies: ["secret-token"])
-        let revokedTokens = MemoryTokens()
-        let revoked = makeConnection(api: revokedAPI, tokens: revokedTokens, defaults: freshDefaults())
-        revoked.pair(host: "hub.local")
-        try await waitUntil { !revoked.isPairing && !revoked.isLoading }
-        revokedAPI.setDevices(.failure(.unauthorized))
-        revoked.refresh()
-        try await waitUntil { !revoked.isLoading }
-        try check(revoked.isPaired, "configuration kept after 401")
-        try check(revoked.message == DirigeraError.unauthorized.errorDescription, "401 message")
+        try await withDefaults { defaults in
+            // A revoked token: the list goes, the configuration stays, the next refresh builds a new client.
+            let devices = try DirigeraDevice.decodeList(Data(devicesJSON.utf8))
+            let factories = Factories(pairing: FakePairing([.success(credentials)]), hub: FakeHub(.success(devices)))
+            let connection = makeConnection(factories, tokens: MemoryTokens(), defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing && connection.devicesFetchedAt != nil }
+            factories.hub.set(.failure(.unauthorized))
+            connection.refresh()
+            try await waitUntil { !connection.isLoading }
+            try check(connection.isPaired, "configuration kept after 401")
+            try check(connection.devices.isEmpty && connection.devicesFetchedAt == nil, "stale devices cleared")
+            try check(connection.message == DirigeraError.unauthorized.errorDescription, "401 message")
+            factories.hub.set(.success(devices))
+            connection.refresh()
+            try await waitUntil { !connection.isLoading }
+            try check(factories.hubCalls.count == 2, "a new hub client after an authorization failure")
+        }
+
+        try await withDefaults { defaults in
+            // Paired in the preferences, but the token is gone from the Keychain.
+            let saved = DirigeraConfiguration(host: "hub.local", certificateSHA256: "ab12")
+            defaults.set(try JSONEncoder().encode(saved), forKey: DirigeraConnection.preferenceKey)
+            let factories = Factories(pairing: FakePairing([]))
+            let connection = makeConnection(factories, tokens: MemoryTokens(), defaults: defaults)
+            try check(connection.isPaired, "pairing read from the preferences")
+            connection.refresh()
+            try check(!connection.isLoading && factories.hubCalls.isEmpty, "no client without a token")
+            try check(connection.message == DirigeraTokenError.missing.errorDescription, "missing token message")
+        }
     }
 
     @MainActor
-    static func connectionOutletAndForget() async throws {
+    static func connectionRepairAndOutlet() async throws {
         let devices = try DirigeraDevice.decodeList(Data(devicesJSON.utf8))
-        let api = FakeAPI(tokenReplies: ["secret-token"], devices: .success(devices))
-        let tokens = MemoryTokens()
-        let defaults = freshDefaults()
-        let connection = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        connection.pair(host: "hub.local")
-        try await waitUntil { !connection.isPairing && !connection.devices.isEmpty }
+        try await withDefaults { defaults in
+            let factories = Factories(pairing: FakePairing([.success(credentials)]), hub: FakeHub(.success(devices)))
+            let tokens = MemoryTokens()
+            let connection = makeConnection(factories, tokens: tokens, defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing && connection.devicesFetchedAt != nil }
 
-        connection.selectOutlet("bbbb_1")
-        try check(connection.outlet?.name == "Stufetta" && connection.meter?.activePower == 880.25, "selected outlet")
-        let reloaded = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        try check(reloaded.configuration.outletID == "bbbb_1", "outlet survives a restart")
+            connection.selectOutlet("bbbb_1")
+            try check(connection.outlet?.name == "Stufetta" && connection.meter?.activePower == 880.25, "selected outlet")
+            try check(!connection.isOutletMissing, "the outlet is on the hub")
+            try check(makeConnection(factories, tokens: tokens, defaults: defaults).configuration.outletID == "bbbb_1",
+                      "outlet survives a restart")
 
-        connection.forget()
-        try check(!connection.isPaired && connection.devices.isEmpty, "forget clears the hub")
-        try check(connection.configuration.outletID == nil, "forget clears the outlet")
-        try check(tokens.token == nil, "forget deletes the token")
-        let afterForget = makeConnection(api: api, tokens: tokens, defaults: defaults)
-        try check(!afterForget.isPaired, "forget survives a restart")
+            // The hub got a new certificate: pairing again keeps the outlet and builds a client for the new pin.
+            let renewed = DirigeraCredentials(token: "secret-2", certificateSHA256: "cd34")
+            factories.pairing = FakePairing([.success(renewed)])
+            factories.hub.set(.success(Array(devices.prefix(1))))
+            connection.repair()
+            try check(connection.isPairing && factories.pairingHosts == ["hub.local", "hub.local"], "repair uses the saved host")
+            try await waitUntil { !connection.isPairing && !connection.isLoading }
+            try check(connection.configuration.outletID == "bbbb_1", "repair keeps the outlet")
+            try check(factories.hubCalls.last == HubCall(host: "hub.local", pin: "cd34", token: "secret-2"),
+                      "new client after repair: \(factories.hubCalls)")
+            try check(connection.isOutletMissing, "an outlet the paired hub does not list is reported")
+        }
+    }
+
+    @MainActor
+    static func connectionCancellation() async throws {
+        try await withDefaults { defaults in
+            // The button is pressed after the user cancelled: the late token is thrown away.
+            let gate = Gate()
+            let pairing = FakePairing([.success(credentials)], gate: gate)
+            let tokens = MemoryTokens()
+            let connection = makeConnection(Factories(pairing: pairing), tokens: tokens, defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !pairing.polls.isEmpty }
+            connection.cancelPairing()
+            try check(!connection.isPairing && connection.message == "Abbinamento annullato.", "cancelled")
+            await gate.open()
+            try await waitUntil { pairing.finished == 1 }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(!connection.isPaired && tokens.token == nil, "a late token after cancel is not kept")
+            try check(connection.message == "Abbinamento annullato.", "message unchanged by the late token")
+        }
+
+        try await withDefaults { defaults in
+            // A refresh during a re-pair must not cancel it.
+            let factories = Factories(pairing: FakePairing([.success(credentials)]))
+            let connection = makeConnection(factories, tokens: MemoryTokens(), defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing && !connection.isLoading }
+            let gate = Gate()
+            factories.pairing = FakePairing([.success(credentials)], gate: gate)
+            connection.repair()
+            let clientsBefore = factories.hubCalls.count
+            connection.refresh()
+            try check(connection.isPairing && !connection.isLoading, "the re-pair is still running")
+            try check(factories.hubCalls.count == clientsBefore, "no refresh during a re-pair")
+            connection.cancelPairing()
+            await gate.open()
+        }
+    }
+
+    @MainActor
+    static func connectionForget() async throws {
+        try await withDefaults { defaults in
+            let factories = Factories(pairing: FakePairing([.success(credentials)]),
+                                      hub: FakeHub(.success(try DirigeraDevice.decodeList(Data(devicesJSON.utf8)))))
+            let tokens = MemoryTokens()
+            let connection = makeConnection(factories, tokens: tokens, defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing && connection.devicesFetchedAt != nil }
+            connection.selectOutlet("bbbb_1")
+
+            // The Keychain refuses to delete: nothing is forgotten.
+            tokens.failDelete = true
+            let before = defaults.data(forKey: DirigeraConnection.preferenceKey)
+            connection.forget()
+            try check(connection.isPaired && tokens.token == "secret-token", "kept when the token cannot be deleted")
+            try check(defaults.data(forKey: DirigeraConnection.preferenceKey) == before, "preferences untouched")
+            try check(connection.message == DirigeraTokenError.deleteFailed.errorDescription, "delete failure message")
+
+            tokens.failDelete = false
+            connection.forget()
+            try check(!connection.isPaired && connection.devices.isEmpty, "forget clears the hub")
+            try check(connection.configuration.outletID == nil && connection.devicesFetchedAt == nil, "forget clears the outlet")
+            try check(tokens.token == nil, "forget deletes the token")
+            try check(!makeConnection(factories, tokens: tokens, defaults: defaults).isPaired, "forget survives a restart")
+        }
     }
 }

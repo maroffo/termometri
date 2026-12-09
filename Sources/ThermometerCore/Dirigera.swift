@@ -12,6 +12,7 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
     case unauthorized
     case pairingTimeout
     case unexpectedResponse(Int)
+    case malformedResponse
 
     public var errorDescription: String? {
         switch self {
@@ -20,15 +21,17 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
         case .unreachable:
             return "DIRIGERA non raggiungibile. Controlla che sia acceso e sulla stessa rete del Mac."
         case .certificateMismatch:
-            return "Il certificato del DIRIGERA non è quello dell’abbinamento. Se il hub è stato aggiornato o sostituito, abbinalo di nuovo."
+            return "Il certificato del DIRIGERA non è quello dell’abbinamento. Se il hub è stato aggiornato o sostituito, premi Abbina di nuovo."
         case .missingCertificate:
-            return "Il DIRIGERA non ha presentato un certificato: abbinamento annullato."
+            return "Il DIRIGERA non ha presentato un certificato: abbinamento annullato. Riprova."
         case .unauthorized:
-            return "Il DIRIGERA non riconosce più Termometri. Abbinalo di nuovo."
+            return "Il DIRIGERA non riconosce più Termometri. Premi Abbina di nuovo."
         case .pairingTimeout:
             return "Il pulsante del DIRIGERA non è stato premuto in tempo. Riprova l’abbinamento."
         case .unexpectedResponse(let status):
-            return "Risposta inattesa dal DIRIGERA (codice \(status))."
+            return "Risposta inattesa dal DIRIGERA (codice \(status)). Riprova; se l’errore resta, un aggiornamento del hub potrebbe aver cambiato l’API."
+        case .malformedResponse:
+            return "Il DIRIGERA ha risposto in un formato che Termometri non riconosce. Un aggiornamento del hub potrebbe aver cambiato l’API."
         }
     }
 }
@@ -94,7 +97,7 @@ public struct DirigeraDevice: Equatable, Sendable {
         do {
             raw = try JSONDecoder().decode([Raw].self, from: data)
         } catch {
-            throw DirigeraError.unexpectedResponse(200)
+            throw DirigeraError.malformedResponse
         }
         return raw.map { device in
             let customName = device.attributes?.customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -125,45 +128,34 @@ public extension Array where Element == DirigeraDevice {
 public struct DirigeraCredentials: Equatable, Sendable {
     public let token: String
     public let certificateSHA256: String
+
+    public init(token: String, certificateSHA256: String) {
+        self.token = token
+        self.certificateSHA256 = certificateSHA256
+    }
 }
 
-public protocol DirigeraAPI: Sendable {
-    /// The hub certificate seen by this client so far, as a lowercase SHA-256 hex string.
-    var observedFingerprint: String? { get }
+/// Pairing only: no request here carries a token.
+public protocol DirigeraPairingAPI: Sendable {
     func requestCode(challenge: String) async throws -> String
-    /// Nil until someone presses the action button on the hub.
-    func requestToken(code: String, verifier: String, name: String) async throws -> String?
-    func devices(token: String) async throws -> [DirigeraDevice]
+    /// Nil until someone presses the action button on the hub. The credentials carry the certificate
+    /// that this client accepted during the pairing.
+    func requestToken(code: String, verifier: String, name: String) async throws -> DirigeraCredentials?
 }
 
-/// Accepts only the hub certificate pinned at pairing. During pairing it accepts the first certificate it sees
-/// and then only that one, so the code and the token are exchanged with the same hub.
-public final class DirigeraTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private let pinned: String?
-    private var observed: String?
-    private var refused = false
+/// Requests that carry the token, always on a connection checked against the pinned certificate.
+public protocol DirigeraHubAPI: Sendable {
+    func devices() async throws -> [DirigeraDevice]
+}
 
-    init(pinned: String?) {
-        self.pinned = pinned?.lowercased()
-    }
-
-    var observedFingerprint: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return observed
-    }
-
-    var refusedCertificate: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return refused
-    }
-
+/// Pure decisions about the hub certificate and failed requests.
+public enum DirigeraTrust {
     public static func fingerprint(of certificate: Data) -> String {
         SHA256.hash(data: certificate).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// With a pin, only the pinned certificate. Without one (pairing), the first certificate seen and then only that one,
+    /// so the code and the token are exchanged with the same hub.
     public static func evaluate(fingerprint: String, pinned: String?, observed: String?) -> (accept: Bool, observed: String?) {
         let fingerprint = fingerprint.lowercased()
         if let pinned {
@@ -173,6 +165,51 @@ public final class DirigeraTrust: NSObject, URLSessionTaskDelegate, @unchecked S
         return (fingerprint == observed, observed)
     }
 
+    /// What a failed request means. Transport errors carry the request, which may include the token: never pass them on.
+    public static func transportError(refusedCertificate: Bool, cancelled: Bool) -> Error {
+        if refusedCertificate { return DirigeraError.certificateMismatch }
+        if cancelled { return CancellationError() }
+        return DirigeraError.unreachable
+    }
+}
+
+/// The certificate state shared by all the requests of one client.
+public final class DirigeraPin: @unchecked Sendable {
+    private let lock = NSLock()
+    private let pinned: String?
+    private var observed: String?
+
+    public init(pinned: String?) {
+        self.pinned = pinned?.lowercased()
+    }
+
+    public var observedFingerprint: String? {
+        lock.withLock { observed }
+    }
+
+    func admit(_ fingerprint: String) -> Bool {
+        lock.withLock {
+            let decision = DirigeraTrust.evaluate(fingerprint: fingerprint, pinned: pinned, observed: observed)
+            observed = decision.observed
+            return decision.accept
+        }
+    }
+}
+
+/// Delegate of a single request: checks the hub certificate against the pin and never follows a redirect.
+public final class DirigeraRequestGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let pin: DirigeraPin
+    private let lock = NSLock()
+    private var refused = false
+
+    public init(pin: DirigeraPin) {
+        self.pin = pin
+    }
+
+    public var refusedCertificate: Bool {
+        lock.withLock { refused }
+    }
+
     public func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -180,23 +217,17 @@ public final class DirigeraTrust: NSObject, URLSessionTaskDelegate, @unchecked S
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first else {
-            lock.lock()
-            refused = true
-            lock.unlock()
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
+        let accepted: Bool
+        if let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first {
+            accepted = pin.admit(DirigeraTrust.fingerprint(of: SecCertificateCopyData(leaf) as Data))
+        } else {
+            accepted = false
         }
-        let fingerprint = Self.fingerprint(of: SecCertificateCopyData(leaf) as Data)
-        lock.lock()
-        let decision = Self.evaluate(fingerprint: fingerprint, pinned: pinned, observed: observed)
-        observed = decision.observed
-        if !decision.accept { refused = true }
-        lock.unlock()
         // The hub's certificate is self-signed: the pin replaces the usual chain evaluation.
-        if decision.accept {
+        if accepted {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
+            lock.withLock { refused = true }
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
@@ -209,25 +240,7 @@ public final class DirigeraTrust: NSObject, URLSessionTaskDelegate, @unchecked S
     }
 }
 
-public struct DirigeraClient: DirigeraAPI {
-    public let host: String
-    private let session: URLSession
-    private let trust: DirigeraTrust
-
-    public init(host: String, pinnedFingerprint: String?, configuration: URLSessionConfiguration = .ephemeral) throws {
-        self.host = try Self.validatedHost(host)
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 15
-        trust = DirigeraTrust(pinned: pinnedFingerprint)
-        session = URLSession(configuration: configuration, delegate: trust, delegateQueue: nil)
-    }
-
-    public var observedFingerprint: String? { trust.observedFingerprint }
-
+public enum DirigeraRequests {
     /// A host name or an IPv4 address, nothing else: no scheme, port, path or credentials.
     public static func validatedHost(_ host: String) throws -> String {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -249,7 +262,7 @@ public struct DirigeraClient: DirigeraAPI {
         return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
     }
 
-    public static func authorizeRequest(host: String, challenge: String) throws -> URLRequest {
+    public static func authorize(host: String, challenge: String) throws -> URLRequest {
         var request = try request(host: host, path: "/v1/oauth/authorize", query: [
             URLQueryItem(name: "audience", value: "homesmart.local"),
             URLQueryItem(name: "response_type", value: "code"),
@@ -260,7 +273,7 @@ public struct DirigeraClient: DirigeraAPI {
         return request
     }
 
-    public static func tokenRequest(host: String, code: String, verifier: String, name: String) throws -> URLRequest {
+    public static func token(host: String, code: String, verifier: String, name: String) throws -> URLRequest {
         var request = try request(host: host, path: "/v1/oauth/token")
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -269,7 +282,7 @@ public struct DirigeraClient: DirigeraAPI {
         return request
     }
 
-    public static func devicesRequest(host: String, token: String) throws -> URLRequest {
+    public static func devices(host: String, token: String) throws -> URLRequest {
         var request = try request(host: host, path: "/v1/devices")
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -280,44 +293,90 @@ public struct DirigeraClient: DirigeraAPI {
         let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
         return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
     }
+}
 
-    private func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+/// One URLSession per client, invalidated with it. Every request gets its own guard sharing the client's pin.
+final class DirigeraTransport: Sendable {
+    let host: String
+    let pin: DirigeraPin
+    private let session: URLSession
+
+    init(host: String, pinned: String?, configuration: URLSessionConfiguration) throws {
+        self.host = try DirigeraRequests.validatedHost(host)
+        pin = DirigeraPin(pinned: pinned)
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
+        session = URLSession(configuration: configuration)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        let requestGuard = DirigeraRequestGuard(pin: pin)
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request, delegate: requestGuard)
             guard let response = response as? HTTPURLResponse else { throw DirigeraError.unexpectedResponse(0) }
             return (response.statusCode, data)
         } catch let error as DirigeraError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
-            // Transport errors carry the request, which may include the token: never pass them on.
-            if trust.refusedCertificate { throw DirigeraError.certificateMismatch }
-            if Task.isCancelled { throw CancellationError() }
-            throw DirigeraError.unreachable
+            throw DirigeraTrust.transportError(refusedCertificate: requestGuard.refusedCertificate,
+                                               cancelled: error is CancellationError || Task.isCancelled)
         }
     }
 
-    public func requestCode(challenge: String) async throws -> String {
-        let reply = try await send(Self.authorizeRequest(host: host, challenge: challenge))
-        guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
-        guard let json = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
-              let code = json["code"] as? String, !code.isEmpty else { throw DirigeraError.unexpectedResponse(200) }
-        return code
+    static func json(_ body: Data, key: String) throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let value = json[key] as? String, !value.isEmpty else { throw DirigeraError.malformedResponse }
+        return value
+    }
+}
+
+/// Talks to a hub that is not paired yet: it pins the first certificate it sees and never sends a token.
+public final class DirigeraPairingClient: DirigeraPairingAPI {
+    private let transport: DirigeraTransport
+
+    public init(host: String, configuration: URLSessionConfiguration = .ephemeral) throws {
+        transport = try DirigeraTransport(host: host, pinned: nil, configuration: configuration)
     }
 
-    public func requestToken(code: String, verifier: String, name: String) async throws -> String? {
-        let reply = try await send(Self.tokenRequest(host: host, code: code, verifier: verifier, name: name))
+    public func requestCode(challenge: String) async throws -> String {
+        let reply = try await transport.send(DirigeraRequests.authorize(host: transport.host, challenge: challenge))
+        guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
+        return try DirigeraTransport.json(reply.body, key: "code")
+    }
+
+    public func requestToken(code: String, verifier: String, name: String) async throws -> DirigeraCredentials? {
+        let reply = try await transport.send(DirigeraRequests.token(host: transport.host, code: code,
+                                                                    verifier: verifier, name: name))
         // The hub answers 403 until its action button is pressed.
         if reply.status == 403 { return nil }
         guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
-        guard let json = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
-              let token = json["access_token"] as? String, !token.isEmpty else { throw DirigeraError.unexpectedResponse(200) }
-        return token
+        let token = try DirigeraTransport.json(reply.body, key: "access_token")
+        guard let fingerprint = transport.pin.observedFingerprint else { throw DirigeraError.missingCertificate }
+        return DirigeraCredentials(token: token, certificateSHA256: fingerprint)
+    }
+}
+
+/// Talks to a paired hub: every connection must present the pinned certificate before the token is sent.
+public final class DirigeraHubClient: DirigeraHubAPI {
+    private let transport: DirigeraTransport
+    private let token: String
+
+    public init(host: String, pinnedFingerprint: String, token: String,
+                configuration: URLSessionConfiguration = .ephemeral) throws {
+        transport = try DirigeraTransport(host: host, pinned: pinnedFingerprint, configuration: configuration)
+        self.token = token
     }
 
-    public func devices(token: String) async throws -> [DirigeraDevice] {
-        let reply = try await send(Self.devicesRequest(host: host, token: token))
+    public func devices() async throws -> [DirigeraDevice] {
+        let reply = try await transport.send(DirigeraRequests.devices(host: transport.host, token: token))
         if reply.status == 401 { throw DirigeraError.unauthorized }
         guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
         return try DirigeraDevice.decodeList(reply.body)
@@ -326,18 +385,20 @@ public struct DirigeraClient: DirigeraAPI {
 
 public enum DirigeraPairing {
     /// Asks the hub for a code, then waits for its action button until `timeout`.
-    public static func pair(api: any DirigeraAPI, name: String, timeout: TimeInterval = 120,
-                            pollInterval: TimeInterval = 2) async throws -> DirigeraCredentials {
+    public static func pair(api: any DirigeraPairingAPI, name: String, timeout: TimeInterval = 120,
+                            pollInterval: TimeInterval = 2, now: @Sendable () -> Date = { Date() },
+                            sleep: @Sendable (TimeInterval) async throws -> Void = { seconds in
+                                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                            }) async throws -> DirigeraCredentials {
         let verifier = DirigeraPKCE.verifier()
         let code = try await api.requestCode(challenge: DirigeraPKCE.challenge(for: verifier))
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = now().addingTimeInterval(timeout)
         while true {
-            if let token = try await api.requestToken(code: code, verifier: verifier, name: name) {
-                guard let fingerprint = api.observedFingerprint else { throw DirigeraError.missingCertificate }
-                return DirigeraCredentials(token: token, certificateSHA256: fingerprint)
+            if let credentials = try await api.requestToken(code: code, verifier: verifier, name: name) {
+                return credentials
             }
-            guard Date() < deadline else { throw DirigeraError.pairingTimeout }
-            try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+            guard now() < deadline else { throw DirigeraError.pairingTimeout }
+            try await sleep(pollInterval)
         }
     }
 }

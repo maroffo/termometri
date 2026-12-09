@@ -1,5 +1,5 @@
 // ABOUTME: "Termoventilatore" section of an indoor sensor's detail: pairing with the DIRIGERA hub and choice of the outlet
-// ABOUTME: Shows the outlet state and power as the hub reports them; it never switches the outlet
+// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; it never switches the outlet
 import SwiftUI
 import ThermometerCore
 
@@ -12,7 +12,7 @@ struct HeaterAutomationView: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Collega Termometri al hub IKEA DIRIGERA per controllare la presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud.")
+                Text("Collega Termometri al hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
                     .font(.callout).foregroundStyle(.secondary)
                 if connection.isPaired {
                     pairedContent
@@ -27,11 +27,11 @@ struct HeaterAutomationView: View {
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Label("Termoventilatore · \(connection.isPaired ? "DIRIGERA abbinato" : "non collegato")",
+            Label("Termoventilatore · \(connection.isPaired ? "DIRIGERA abbinato" : "DIRIGERA non abbinato")",
                   systemImage: "heater.vertical")
         }
         .onAppear {
-            if connection.isPaired, connection.devices.isEmpty { connection.refresh() }
+            if connection.isPaired, connection.devicesFetchedAt == nil { connection.refresh() }
         }
     }
 
@@ -60,15 +60,30 @@ struct HeaterAutomationView: View {
                 Text(outlet.name).tag(Optional(outlet.id))
             }
         }
+        .disabled(connection.isPairing)
         if let outlet = connection.outlet {
             Text(status(of: outlet)).font(.callout)
-        } else if connection.configuration.outletID != nil, !connection.devices.isEmpty {
+        } else if connection.isOutletMissing {
             Text("La presa scelta non è più nel DIRIGERA. Scegline un’altra.")
                 .font(.callout).foregroundStyle(.orange)
         }
+        if let fetchedAt = connection.devicesFetchedAt {
+            Text("Stato letto alle \(fetchedAt.formatted(date: .omitted, time: .shortened)). Premi Aggiorna per rileggerlo.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let fingerprint = connection.configuration.certificateSHA256 {
+            Text("Impronta del certificato del DIRIGERA (SHA-256): \(Self.grouped(fingerprint))")
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
         HStack {
-            Button("Aggiorna") { connection.refresh() }
-                .disabled(connection.isLoading)
+            if connection.isPairing {
+                Button("Annulla") { connection.cancelPairing() }
+            } else {
+                Button("Aggiorna") { connection.refresh() }
+                    .disabled(connection.isLoading)
+                Button("Abbina di nuovo") { connection.repair() }
+            }
             Spacer()
             Button("Dimentica il DIRIGERA") { connection.forget() }
         }
@@ -84,5 +99,14 @@ struct HeaterAutomationView: View {
         }
         guard let power = connection.meter?.activePower else { return state }
         return "\(state) · \(power.formatted(.number.precision(.fractionLength(0)))) W"
+    }
+
+    /// 64 hex digits in groups of four, easier to compare by eye.
+    private static func grouped(_ fingerprint: String) -> String {
+        stride(from: 0, to: fingerprint.count, by: 4).map { offset in
+            let start = fingerprint.index(fingerprint.startIndex, offsetBy: offset)
+            let end = fingerprint.index(start, offsetBy: 4, limitedBy: fingerprint.endIndex) ?? fingerprint.endIndex
+            return String(fingerprint[start..<end])
+        }.joined(separator: " ")
     }
 }

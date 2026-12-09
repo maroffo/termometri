@@ -8,30 +8,38 @@ import ThermometerCore
 final class DirigeraConnection: ObservableObject {
     @Published private(set) var configuration: DirigeraConfiguration
     @Published private(set) var devices: [DirigeraDevice] = []
+    @Published private(set) var devicesFetchedAt: Date?
     @Published private(set) var isPairing = false
     @Published private(set) var isLoading = false
     @Published private(set) var message: String
 
     static let clientName = "Termometri"
-    private let preferenceKey = "dirigera.v1"
+    static let preferenceKey = "dirigera.v1"
     private let defaults: UserDefaults
     private let tokens: any DirigeraTokenStoring
-    private let makeAPI: (String, String?) throws -> any DirigeraAPI
+    private let makePairingAPI: (String) throws -> any DirigeraPairingAPI
+    private let makeHubAPI: (_ host: String, _ pin: String, _ token: String) throws -> any DirigeraHubAPI
     private let pairingTimeout: TimeInterval
     private let pollInterval: TimeInterval
+    /// One client per pairing: it owns the URLSession, so it is reused until the pairing changes.
+    private var hub: (any DirigeraHubAPI)?
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
     init(defaults: UserDefaults = .standard, tokens: (any DirigeraTokenStoring)? = nil,
-         makeAPI: ((String, String?) throws -> any DirigeraAPI)? = nil,
+         makePairingAPI: ((String) throws -> any DirigeraPairingAPI)? = nil,
+         makeHubAPI: ((String, String, String) throws -> any DirigeraHubAPI)? = nil,
          pairingTimeout: TimeInterval = 120, pollInterval: TimeInterval = 2) {
         self.defaults = defaults
         self.tokens = tokens ?? DirigeraKeychain()
-        self.makeAPI = makeAPI ?? { host, pin in try DirigeraClient(host: host, pinnedFingerprint: pin) }
+        self.makePairingAPI = makePairingAPI ?? { host in try DirigeraPairingClient(host: host) }
+        self.makeHubAPI = makeHubAPI ?? { host, pin, token in
+            try DirigeraHubClient(host: host, pinnedFingerprint: pin, token: token)
+        }
         self.pairingTimeout = pairingTimeout
         self.pollInterval = pollInterval
         var saved = DirigeraConfiguration()
-        if let data = defaults.data(forKey: "dirigera.v1"),
+        if let data = defaults.data(forKey: Self.preferenceKey),
            let decoded = try? JSONDecoder().decode(DirigeraConfiguration.self, from: data) {
             saved = decoded
         }
@@ -43,20 +51,22 @@ final class DirigeraConnection: ObservableObject {
     var outlets: [DirigeraDevice] { devices.outlets }
     var outlet: DirigeraDevice? { devices.first { $0.id == configuration.outletID } }
     var meter: DirigeraDevice? { outlet.flatMap { devices.meter(for: $0) } }
+    /// The chosen outlet is not among the devices of the last successful refresh.
+    var isOutletMissing: Bool { configuration.outletID != nil && devicesFetchedAt != nil && outlet == nil }
 
     func pair(host: String) {
-        let api: any DirigeraAPI
+        let api: any DirigeraPairingAPI
         let validHost: String
         do {
-            validHost = try DirigeraClient.validatedHost(host)
-            api = try makeAPI(validHost, nil)
+            validHost = try DirigeraRequests.validatedHost(host)
+            api = try makePairingAPI(validHost)
         } catch {
             message = Self.describe(error)
             return
         }
         stopTask()
         isPairing = true
-        message = "Premi il pulsante sotto il DIRIGERA: hai \(Int(pairingTimeout)) secondi."
+        message = "Premi il pulsante sotto il DIRIGERA entro due minuti."
         let generation = generation
         let timeout = pairingTimeout
         let pollInterval = pollInterval
@@ -81,13 +91,20 @@ final class DirigeraConnection: ObservableObject {
                 self.message = Self.describe(error)
                 return
             }
-            let sameHub = self.configuration.host == validHost
+            // The outlet stays chosen: the next refresh tells whether the paired hub still has it.
             self.configuration = DirigeraConfiguration(host: validHost, certificateSHA256: credentials.certificateSHA256,
-                                                       outletID: sameHub ? self.configuration.outletID : nil)
+                                                       outletID: self.configuration.outletID)
+            self.hub = nil
             self.persist()
             self.message = "Abbinato al DIRIGERA \(validHost)."
             self.refresh()
         }
+    }
+
+    /// Pairs again with the saved address, keeping the chosen outlet: for a new certificate or a revoked token.
+    func repair() {
+        guard let host = configuration.host else { return }
+        pair(host: host)
     }
 
     func cancelPairing() {
@@ -97,31 +114,41 @@ final class DirigeraConnection: ObservableObject {
     }
 
     func refresh() {
-        guard isPaired, let host = configuration.host, !isPairing else { return }
-        let token: String
-        let api: any DirigeraAPI
-        do {
-            guard let saved = try tokens.read() else {
-                message = DirigeraError.unauthorized.errorDescription ?? ""
+        guard isPaired, !isPairing, let host = configuration.host, let pin = configuration.certificateSHA256 else { return }
+        let api: any DirigeraHubAPI
+        if let hub {
+            api = hub
+        } else {
+            do {
+                guard let token = try tokens.read() else {
+                    message = DirigeraTokenError.missing.errorDescription ?? ""
+                    return
+                }
+                api = try makeHubAPI(host, pin, token)
+            } catch {
+                message = Self.describe(error)
                 return
             }
-            token = saved
-            api = try makeAPI(host, configuration.certificateSHA256)
-        } catch {
-            message = Self.describe(error)
-            return
+            hub = api
         }
         stopTask()
         isLoading = true
         let generation = generation
         task = Task { [weak self] in
             do {
-                let devices = try await api.devices(token: token)
+                let devices = try await api.devices()
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.devices = devices
+                self.devicesFetchedAt = Date()
                 self.message = "Abbinato al DIRIGERA \(host)."
             } catch {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
+                if error as? DirigeraError == .unauthorized || error as? DirigeraError == .certificateMismatch {
+                    // What was listed no longer comes from a trusted, authorized hub.
+                    self.devices = []
+                    self.devicesFetchedAt = nil
+                    self.hub = nil
+                }
                 self.message = Self.describe(error)
             }
             self?.isLoading = false
@@ -134,6 +161,7 @@ final class DirigeraConnection: ObservableObject {
         persist()
     }
 
+    /// Forgets the hub on this Mac only: the hub is not told.
     func forget() {
         stopTask()
         do {
@@ -144,7 +172,9 @@ final class DirigeraConnection: ObservableObject {
         }
         configuration = DirigeraConfiguration()
         devices = []
-        defaults.removeObject(forKey: preferenceKey)
+        devicesFetchedAt = nil
+        hub = nil
+        defaults.removeObject(forKey: Self.preferenceKey)
         message = "Nessun DIRIGERA abbinato."
     }
 
@@ -158,7 +188,7 @@ final class DirigeraConnection: ObservableObject {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(configuration) {
-            defaults.set(data, forKey: preferenceKey)
+            defaults.set(data, forKey: Self.preferenceKey)
         }
     }
 

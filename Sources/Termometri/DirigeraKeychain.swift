@@ -12,8 +12,18 @@ protocol DirigeraTokenStoring {
 
 enum DirigeraTokenError: Error, LocalizedError {
     case unavailable
+    case missing
+    case deleteFailed
+
     var errorDescription: String? {
-        "Impossibile accedere al token del DIRIGERA nel Portachiavi. Consenti l’accesso a Termometri e abbina di nuovo il hub."
+        switch self {
+        case .unavailable:
+            return "Impossibile accedere al token del DIRIGERA nel Portachiavi. Consenti l’accesso a Termometri o premi Abbina di nuovo."
+        case .missing:
+            return "Il token del DIRIGERA non è più nel Portachiavi. Premi Abbina di nuovo."
+        case .deleteFailed:
+            return "Impossibile cancellare il token del DIRIGERA dal Portachiavi. Riprova, oppure eliminalo da Accesso Portachiavi (servizio local.max.Termometri.dirigera)."
+        }
     }
 }
 
@@ -53,6 +63,6 @@ struct DirigeraKeychain: DirigeraTokenStoring {
 
     func delete() throws {
         let result = SecItemDelete(query as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw DirigeraTokenError.unavailable }
+        guard result == errSecSuccess || result == errSecItemNotFound else { throw DirigeraTokenError.deleteFailed }
     }
 }
