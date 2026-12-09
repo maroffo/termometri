@@ -258,12 +258,12 @@ private final class FakeHub: DirigeraHubAPI, @unchecked Sendable {
         }
     }
     func devices() async throws -> [DirigeraDevice] {
-        let (reply, gate) = lock.withLock { () -> (Result<[DirigeraDevice], DirigeraError>, Gate?) in
+        let (startReply, startGate) = lock.withLock { () -> (Result<[DirigeraDevice], DirigeraError>, Gate?) in
             startedCount += 1
-            return (reply, gate)
+            return (self.reply, self.gate)
         }
-        if let gate { await gate.wait() }
-        return try reply.get()
+        if let startGate { await startGate.wait() }
+        return try startReply.get()
     }
 }
 
