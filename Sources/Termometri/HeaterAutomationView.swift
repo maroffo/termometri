@@ -31,6 +31,7 @@ struct HeaterAutomationView: View {
                   systemImage: "heater.vertical")
         }
         .onAppear {
+            if connection.isPaired, host.isEmpty { host = connection.configuration.host ?? "" }
             if connection.isPaired, connection.devicesFetchedAt == nil { connection.refresh() }
         }
     }
@@ -79,14 +80,21 @@ struct HeaterAutomationView: View {
         if let changed = connection.changedCertificate {
             changedCertificateContent(changed)
         }
+        TextField("Indirizzo del DIRIGERA", text: $host)
+            .textFieldStyle(.roundedBorder)
+            .disabled(connection.isPairing || connection.changedCertificate != nil)
+            .accessibilityLabel("Indirizzo del DIRIGERA")
+        Text("Se il DIRIGERA cambia indirizzo, scrivi quello nuovo e premi Abbina di nuovo: Termometri lo confronta con il certificato abbinato e tiene la presa scelta.")
+            .font(.caption).foregroundStyle(.secondary)
         HStack {
             if connection.isPairing {
                 Button("Annulla") { connection.cancelPairing() }
             } else {
                 Button("Aggiorna") { connection.refresh() }
                     .disabled(connection.isLoading || connection.changedCertificate != nil)
-                Button("Abbina di nuovo") { connection.repair() }
-                    .disabled(connection.changedCertificate != nil)
+                Button("Abbina di nuovo") { connection.repair(host: host) }
+                    .disabled(connection.changedCertificate != nil
+                              || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Spacer()
             Button("Dimentica il DIRIGERA") { connection.forget() }

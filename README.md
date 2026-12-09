@@ -202,19 +202,29 @@ certificato, ma non smaschera un dispositivo che nella rete si spaccia per l’h
 
 Se l’hub non riconosce più Termometri, o presenta un certificato diverso da quello
 abbinato, la sezione lo segnala: premi **Abbina di nuovo** e il pulsante sotto il
-DIRIGERA. Il nuovo abbinamento usa l’indirizzo e l’impronta conservati nel
+DIRIGERA. Il nuovo abbinamento usa l’indirizzo scritto nella sezione (all’inizio
+quello abbinato) e confronta il certificato con l’impronta conservata nel
 Portachiavi insieme al token. Se l’hub presenta un certificato diverso, Termometri
 si ferma prima di chiedere il token e mostra le due impronte, quella abbinata e
 quella presentata ora; finché non scegli, la sezione non rilegge l’hub. Accetta il
-nuovo certificato solo se hai appena aggiornato il DIRIGERA: un certificato diverso
+nuovo certificato solo se hai appena aggiornato o sostituito il DIRIGERA: un certificato diverso
 senza un motivo può essere un altro dispositivo della rete che si spaccia per l’hub,
-e il comando del Terminale non basta a escluderlo. La presa scelta resta; se l’hub
+e il comando del Terminale non basta a escluderlo. Se dopo aver accettato compare un
+terzo certificato, non accettarlo senza un motivo. La presa scelta resta; se l’hub
 abbinato non la elenca più, la sezione chiede di sceglierne un’altra.
 
-Se hai sostituito il DIRIGERA o ha cambiato indirizzo, la sezione lo segnala come
-non raggiungibile: premi **Dimentica il DIRIGERA** e abbina l’hub con l’indirizzo
-nuovo. Come al primo abbinamento, Termometri si fida del primo certificato che
-riceve. Fai lo stesso se il token non è più nel Portachiavi o non si riesce a leggere.
+Se il DIRIGERA ha cambiato indirizzo, o l’hai sostituito con uno che ne ha un altro,
+la sezione lo segnala come non raggiungibile: scrivi l’indirizzo nuovo nella sezione
+e premi **Abbina di nuovo**. Lo stesso hub prosegue senza domande e tiene la presa
+scelta; un hub sostituito, o un dispositivo che si spaccia per l’hub, fa comparire le
+due impronte. Un hub sostituito allo stesso indirizzo si presenta direttamente con un
+certificato diverso.
+
+Se all’avvio il token non è più nel Portachiavi, la sezione mostra di nuovo il modulo
+di abbinamento: abbina l’hub come la prima volta. Se sparisce o non si riesce a
+leggere mentre l’app è aperta, premi prima **Dimentica il DIRIGERA**. In questi casi
+non c’è un certificato con cui confrontare: come al primo abbinamento, Termometri si
+fida del primo che riceve.
 
 **Dimentica il DIRIGERA** cancella dal Mac indirizzo, impronta, presa scelta e
 token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
