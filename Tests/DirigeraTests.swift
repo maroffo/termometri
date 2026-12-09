@@ -786,7 +786,7 @@ struct DirigeraTests {
             } catch DirigeraError.malformedResponse {}
         }
 
-        // Only scenes named by Termometri are created or deleted, one per wanted scene.
+        // Only Termometri's scenes, by name and shape, are deleted; one per wanted scene stays.
         func scene(_ id: String, _ name: String, _ safety: DirigeraSafetyScene?) -> DirigeraScene {
             DirigeraScene(id: id, name: name, safety: safety)
         }
@@ -802,15 +802,16 @@ struct DirigeraTests {
             scene("s5", "Termometri: spegne alle 20:00", nil)
         ]
         var plan = DirigeraSafetyScene.changes(current: current, wanted: [hourB, eightC])
-        try check(plan.create.isEmpty && plan.delete == ["s3", "s4", "s5"], "duplicates, old and edited scenes go: \(plan)")
+        try check(plan.create.isEmpty && plan.delete == ["s3", "s4"],
+                  "duplicates and old settings go; one edited into another shape is the user's now: \(plan)")
         let twoHours = DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 7500)
         plan = DirigeraSafetyScene.changes(current: current, wanted: [twoHours, eightC])
-        try check(plan.create == [twoHours] && plan.delete == ["s1", "s3", "s4", "s5"], "a new duration: \(plan)")
+        try check(plan.create == [twoHours] && plan.delete == ["s1", "s3", "s4"], "a new duration: \(plan)")
         plan = DirigeraSafetyScene.changes(current: current, wanted: [])
-        try check(plan.create.isEmpty && plan.delete == ["s1", "s2", "s3", "s4", "s5"], "automation off: \(plan)")
+        try check(plan.create.isEmpty && plan.delete == ["s1", "s2", "s3", "s4"], "automation off: \(plan)")
         let other = [DirigeraSafetyScene.maxDuration(outletID: "other_1", seconds: 3900), .dailyOff(outletID: "other_1", minute: 1200)]
         plan = DirigeraSafetyScene.changes(current: current, wanted: other)
-        try check(plan.create == other && plan.delete == ["s1", "s2", "s3", "s4", "s5"], "another outlet: \(plan)")
+        try check(plan.create == other && plan.delete == ["s1", "s2", "s3", "s4"], "another outlet: \(plan)")
     }
 
     static func heaterClientStatus() async throws {

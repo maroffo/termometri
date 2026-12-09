@@ -79,7 +79,10 @@ struct HeaterAutomationView: View {
             Text("La presa scelta non è più nel DIRIGERA. Scegline un’altra.")
                 .font(.callout).foregroundStyle(.orange)
         }
-        if let fetchedAt = connection.devicesFetchedAt {
+        if let readAt = ruleReadAt {
+            Text("Stato letto dalla regola alle \(readAt.formatted(date: .omitted, time: .shortened)), ogni minuto.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if let fetchedAt = connection.devicesFetchedAt {
             Text("Stato letto alle \(fetchedAt.formatted(date: .omitted, time: .shortened)). Premi Aggiorna per rileggerlo.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -108,8 +111,10 @@ struct HeaterAutomationView: View {
                               || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Spacer()
-            Button("Dimentica il DIRIGERA") { connection.forget() }
-                .disabled(heater.state.session != nil)
+            Button("Dimentica il DIRIGERA") {
+                heater.forgetHub()
+                connection.forget()
+            }
         }
     }
 
@@ -131,7 +136,20 @@ struct HeaterAutomationView: View {
         }
     }
 
+    /// The rule's own reading, when it is newer than the device list: it follows each switch within a minute.
+    private var ruleReadAt: Date? {
+        guard let readAt = heater.outletReadAt, readAt > (connection.devicesFetchedAt ?? .distantPast) else { return nil }
+        return readAt
+    }
+
     private func status(of outlet: DirigeraDevice) -> String {
+        if ruleReadAt != nil {
+            switch heater.outletIsOn {
+            case true?: return "Accesa"
+            case false?: return "Spenta"
+            case nil: return "La presa non risponde al DIRIGERA."
+            }
+        }
         guard outlet.isReachable else { return "La presa non risponde al DIRIGERA." }
         let state: String
         switch outlet.isOn {

@@ -11,7 +11,8 @@ public struct DirigeraSafetyScene: Equatable, Sendable {
         case dailyOff(minute: Int)
     }
 
-    /// Scenes whose name starts like this are Termometri's: it may delete them, and never touches any other.
+    /// Scenes whose name starts like this and that still have a safety scene's shape are Termometri's: it may delete
+    /// them, and never touches any other.
     public static let namePrefix = "Termometri: "
     static let everyDay = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
@@ -91,12 +92,12 @@ public struct DirigeraSafetyScene: Equatable, Sendable {
         }
     }
 
-    /// What to create and what to delete so that, among the scenes named by Termometri, the hub keeps exactly one per
-    /// wanted scene. Duplicates, old settings and scenes changed in the IKEA app go; the user's own scenes stay.
-    /// Create before deleting, so that a new duration never leaves the outlet without a safety scene.
+    /// What to create and what to delete so that, among Termometri's scenes, the hub keeps exactly one per wanted
+    /// scene. Duplicates and old settings go; the user's own scenes stay, and so does a scene of Termometri changed in
+    /// the IKEA app into something that is no longer a safety scene. Create before deleting.
     public static func changes(current: [DirigeraScene], wanted: [DirigeraSafetyScene])
         -> (create: [DirigeraSafetyScene], delete: [String]) {
-        var ours = current.filter { $0.name.hasPrefix(namePrefix) }
+        var ours = current.filter { $0.name.hasPrefix(namePrefix) && $0.safety != nil }
         var create: [DirigeraSafetyScene] = []
         for scene in wanted {
             if let index = ours.firstIndex(where: { $0.safety == scene }) {

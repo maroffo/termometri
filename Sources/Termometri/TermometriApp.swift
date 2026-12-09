@@ -76,6 +76,9 @@ struct ThermometersView: View {
         if let session = heater.state.session {
             return ("Termoventilatore acceso dalle \(session.startedAt.formatted(date: .omitted, time: .shortened))", false)
         }
+        if let since = heater.state.manualSince {
+            return ("Termoventilatore acceso a mano dalle \(since.formatted(date: .omitted, time: .shortened))", false)
+        }
         if heater.configuration.isEnabled, let problem = heater.problem { return (problem, true) }
         return nil
     }

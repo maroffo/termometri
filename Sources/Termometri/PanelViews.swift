@@ -74,7 +74,7 @@ struct ThermometersPanel: View {
             if let heater {
                 Label(heater.text, systemImage: "heater.vertical")
                     .font(.caption).foregroundStyle(heater.isProblem ? .orange : .primary)
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
             }
             Divider().padding(.horizontal, 8)

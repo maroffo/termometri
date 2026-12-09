@@ -68,7 +68,13 @@ struct HeaterRuleTests {
             try firstObservation()
             try windowAndPause()
             try configurationLimits()
-            print("12 test regola superati, nessun hub e nessun Bluetooth.")
+            try manualOnPeriods()
+            try lateSwitchOff()
+            try sceneMarginIsPinned()
+            try windowEndingAtMidnight()
+            try invalidWindows()
+            try boundaries()
+            print("18 test regola superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test regola non superato: \(error)")
             exit(1)
@@ -252,6 +258,134 @@ struct HeaterRuleTests {
         _ = decide(enabled(), &state, cold(at: wednesday(21), outlet: true))
         _ = decide(enabled(), &state, cold(at: wednesday(21, 1), outlet: true))
         try check(state.pausedUntil == wednesday(23, 1), "pause outside the window: \(String(describing: state.pausedUntil))")
+    }
+
+    /// A switch-on by hand is followed to its end: scene B ends it without a new pause, a hand ends it with one.
+    static func manualOnPeriods() throws {
+        var state = HeaterRuleState()
+        state.expectedIsOn = false
+        state.lastSwitchAt = wednesday(8)
+        _ = decide(enabled(), &state, cold(at: wednesday(10), temperature: 21, outlet: true))
+        _ = decide(enabled(), &state, cold(at: wednesday(10, 1), temperature: 21, outlet: true))
+        try check(state.manualSince == wednesday(10) && state.pausedUntil == wednesday(12, 1),
+                  "on by hand since the first reading: \(state)")
+        var bySceneB = state
+        let decision = decide(enabled(), &bySceneB, cold(at: wednesday(11, 4), temperature: 21, outlet: false))
+        try check(decision == HeaterDecision(endedSession: .failsafe), "scene B ends a manual on-period: \(decision)")
+        try check(bySceneB.manualSince == nil && bySceneB.pausedUntil == wednesday(12, 1) && bySceneB.expectedIsOn == false,
+                  "no new pause: \(bySceneB)")
+        var byHand = state
+        _ = decide(enabled(), &byHand, cold(at: wednesday(10, 30), temperature: 21, outlet: false))
+        let off = decide(enabled(), &byHand, cold(at: wednesday(10, 31), temperature: 21, outlet: false))
+        try check(off == HeaterDecision(endedSession: .manual, manualChange: true), "off by hand: \(off)")
+        try check(byHand.manualSince == nil && byHand.pausedUntil == wednesday(12, 31), "paused again: \(byHand)")
+        // One off reading of a heater switched on by hand never switches it on, even cold and no longer paused.
+        var cooled = state
+        cooled.pausedUntil = nil
+        try check(decide(enabled(), &cooled, cold(at: wednesday(10, 20), outlet: false)) == HeaterDecision(),
+                  "one off reading: nothing")
+        // On by hand after the window: scene C is tomorrow's, so a switch-off by hand tonight is still by hand.
+        var evening = HeaterRuleState()
+        evening.expectedIsOn = false
+        _ = decide(enabled(), &evening, cold(at: wednesday(21), temperature: 21, outlet: true))
+        _ = decide(enabled(), &evening, cold(at: wednesday(21, 1), temperature: 21, outlet: true))
+        _ = decide(enabled(), &evening, cold(at: wednesday(21, 30), temperature: 21, outlet: false))
+        let night = decide(enabled(), &evening, cold(at: wednesday(21, 31), temperature: 21, outlet: false))
+        try check(night == HeaterDecision(endedSession: .manual, manualChange: true), "off by hand at night: \(night)")
+    }
+
+    /// A switch-off sent before sleep and answered too late for the Mac: found off on wake, it ends the session as sleep.
+    static func lateSwitchOff() throws {
+        var state = heating(since: wednesday(9))
+        state.pendingOff = .sleep
+        state.lastCommandAt = wednesday(9, 20)
+        let decision = decide(enabled(), &state, cold(at: wednesday(9, 40), outlet: false))
+        try check(decision == HeaterDecision(endedSession: .sleep), "closed as sleep: \(decision)")
+        try check(state.pausedUntil == nil && state.session == nil && state.pendingOff == nil, "no pause: \(state)")
+        var stillOn = heating(since: wednesday(9))
+        stillOn.pendingOff = .sleep
+        stillOn.lastCommandAt = wednesday(9, 20)
+        try check(decide(enabled(), &stillOn, cold(at: wednesday(9, 40), outlet: true)) == HeaterDecision(), "found still on")
+        try check(stillOn.session != nil && stillOn.pendingOff == nil, "the switch-off never arrived: \(stillOn)")
+        // The rule's own switch-off settles a pending one: the next session starts clean.
+        var unread = heating(since: wednesday(9))
+        unread.pendingOff = .sleep
+        unread.lastCommandAt = wednesday(9, 20)
+        let off = decide(enabled(), &unread, cold(at: wednesday(9, 40), present: false, outlet: nil))
+        try check(off == HeaterDecision(command: .turnOff(.presenceLost), endedSession: .presenceLost) && unread.pendingOff == nil,
+                  "switched off by the rule: \(unread)")
+    }
+
+    /// Scene B comes five minutes after the maximum duration: a switch-off by hand just before is still by hand.
+    static func sceneMarginIsPinned() throws {
+        var state = heating(since: wednesday(9))
+        _ = decide(enabled(), &state, cold(at: wednesday(9, 59), outlet: false))
+        let decision = decide(enabled(), &state, cold(at: wednesday(9, 59, 30), outlet: false))
+        try check(decision == HeaterDecision(endedSession: .manual, manualChange: true), "off by hand at 9:59: \(decision)")
+    }
+
+    /// A window to midnight: 24:00 is the start of the next day, not of this one.
+    static func windowEndingAtMidnight() throws {
+        let late = DailyWindow(startMinute: 7 * 60 + 30, endMinute: 24 * 60, weekdays: Set(1...7))
+        let midnight = rome.date(from: DateComponents(year: 2026, month: 12, day: 10))!
+        try check(late.end(on: wednesday(9), calendar: rome) == midnight, "24:00 is the next midnight")
+        var configuration = enabled()
+        configuration.window = late
+        try check(configuration.window == late, "a window to midnight is valid")
+        var state = heating(since: wednesday(9))
+        _ = HeaterPolicy.decide(configuration, &state, cold(at: wednesday(9, 20), outlet: false), calendar: rome)
+        let decision = HeaterPolicy.decide(configuration, &state, cold(at: wednesday(9, 21), outlet: false), calendar: rome)
+        try check(decision == HeaterDecision(endedSession: .manual, manualChange: true), "by hand, not by a scene: \(decision)")
+        try check(state.pausedUntil == wednesday(11, 21), "paused two hours: \(String(describing: state.pausedUntil))")
+    }
+
+    /// Saved or edited windows that make no sense fall back to the default one.
+    static func invalidWindows() throws {
+        for json in [#"{"startMinute":1300,"endMinute":600,"weekdays":[1]}"#,
+                     #"{"startMinute":450,"endMinute":1200,"weekdays":[]}"#,
+                     #"{"startMinute":450,"endMinute":1200,"weekdays":[9]}"#,
+                     #"{"startMinute":-60,"endMinute":1200,"weekdays":[1]}"#,
+                     #"{"startMinute":450,"endMinute":1500,"weekdays":[1]}"#] {
+            let saved = try JSONDecoder().decode(HeaterRuleConfiguration.self, from: Data("{\"window\":\(json)}".utf8))
+            try check(saved.window == HeaterRuleConfiguration.defaultWindow, "saved \(json)")
+        }
+        var edited = HeaterRuleConfiguration()
+        edited.window = DailyWindow(startMinute: 600, endMinute: 500, weekdays: [2])
+        try check(edited.window == HeaterRuleConfiguration.defaultWindow, "edited backwards")
+        let valid = DailyWindow(startMinute: 600, endMinute: 900, weekdays: [2, 3])
+        edited.window = valid
+        try check(edited.window == valid, "a valid window is kept")
+    }
+
+    /// The edges: 30 s of patience after a command, readings up to exactly 20 minutes old, setters inside their limits.
+    static func boundaries() throws {
+        var state = heating(since: wednesday(9))
+        state.lastCommandAt = wednesday(9, 10)
+        _ = decide(enabled(), &state, cold(at: wednesday(9, 10, 29), outlet: false))
+        try check(state.mismatchAt == nil, "29 s after a command: the hub's lag")
+        _ = decide(enabled(), &state, cold(at: wednesday(9, 10, 30), outlet: false))
+        try check(state.mismatchAt == wednesday(9, 10, 30), "30 s: it counts")
+
+        func reading(ageInSeconds age: TimeInterval) -> HeaterInputs {
+            HeaterInputs(now: wednesday(9, 20), temperature: 17, temperatureAt: wednesday(9, 20).addingTimeInterval(-age),
+                         isPresent: true, outlet: HeaterOutletReading(isOn: false, at: wednesday(9, 20)))
+        }
+        var fresh = HeaterRuleState()
+        fresh.expectedIsOn = false
+        try check(decide(enabled(), &fresh, reading(ageInSeconds: 1200)) == HeaterDecision(command: .turnOn), "20 minutes old: fresh")
+        var stale = HeaterRuleState()
+        stale.expectedIsOn = false
+        try check(decide(enabled(), &stale, reading(ageInSeconds: 1201)) == HeaterDecision(), "a second more: stale")
+
+        var configuration = HeaterRuleConfiguration()
+        configuration.hysteresis = 0
+        configuration.manualPause = 1e9
+        configuration.onBelow = .infinity
+        try check(configuration.hysteresis == 0.5 && configuration.manualPause == 24 * 3600 && configuration.onBelow == 25,
+                  "setters clamp: \(configuration)")
+        configuration.onBelow = -.infinity
+        configuration.maxOnDuration = .nan
+        try check(configuration.onBelow == 10 && configuration.maxOnDuration == 600, "infinities and NaN: \(configuration)")
     }
 
     static func configurationLimits() throws {

@@ -41,7 +41,11 @@ struct HeaterRuleView: View {
             if let session = heater.state.session {
                 Label("Acceso dalla regola dalle \(session.startedAt.formatted(date: .omitted, time: .shortened)).",
                       systemImage: "flame").font(.callout)
-            } else if let pausedUntil = heater.state.pausedUntil, pausedUntil > Date() {
+            } else if let since = heater.state.manualSince {
+                Label("Acceso a mano dalle \(since.formatted(date: .omitted, time: .shortened)).", systemImage: "flame")
+                    .font(.callout)
+            }
+            if heater.state.session == nil, let pausedUntil = heater.state.pausedUntil, pausedUntil > Date() {
                 Text("Regola in pausa fino alle \(pausedUntil.formatted(date: .omitted, time: .shortened)) dopo un intervento a mano.")
                     .font(.callout)
             }
@@ -60,7 +64,7 @@ struct HeaterRuleView: View {
         let end = Self.time(window.endMinute)
         let scene = Int((configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra) / 60)
         let pause = Int(configuration.manualPause / 3600)
-        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac e con una misura degli ultimi 20 minuti; tra un’accensione e la successiva passano almeno 10 minuti. Durante un’accensione questo termometro viene letto ogni 5 minuti. Il DIRIGERA lo spegne da solo \(scene) minuti dopo ogni accensione, anche se lo accendi a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore."
+        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
     }
 
     private static func time(_ minute: Int) -> String {
