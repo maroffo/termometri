@@ -171,7 +171,7 @@ Termometri a un hub IKEA DIRIGERA nella rete di casa e permette di scegliere la
 presa del termoventilatore, anche una presa Matter di altre marche già aggiunta
 al DIRIGERA. Hub e presa sono unici per il Mac: la sezione compare nel dettaglio
 di ogni termometro interno, ma mostra sempre la stessa configurazione.
-Termometri non accende né spegne la presa.
+La **Regola**, descritta più sotto, accende e spegne la presa secondo un termometro.
 
 1. Inserisci l’indirizzo del DIRIGERA: il nome che l’hub annuncia in rete
    (per esempio `gw2-….local`) oppure il suo indirizzo IPv4.
@@ -247,13 +247,64 @@ il valore. Scegli un numero a metà fra i due.
 
 Un Apple Watch in carica vicino al Mac conta come presenza. Un dispositivo che ripete
 segnali Bluetooth registrati dal tuo iPhone potrebbe farti risultare vicino: per
-questo la regola del termoventilatore avrà comunque una durata massima. Dopo un
+questo la regola del termoventilatore ha comunque una durata massima. Dopo un
 aggiornamento di macOS l’identificativo di un dispositivo può cambiare: se uno scelto
 non si sente più e c’è un dispositivo con lo stesso nome, **Riseleziona** usa quello
 nuovo. L’ascolto resta attivo finché c’è un dispositivo scelto, anche a finestra
 chiusa, oppure mentre è aperto il dettaglio di un termometro interno; a finestra chiusa
-tiene solo i segnali dei dispositivi scelti. Per ora la presenza viene solo mostrata:
-servirà alla regola del termoventilatore.
+tiene solo i segnali dei dispositivi scelti. Senza dispositivi scelti, o con il
+Bluetooth spento, la presenza è sconosciuta e per la regola conta come assenza.
+
+### Regola
+
+Per comandare il termoventilatore, nel dettaglio del termometro della stanza attiva
+**Comanda il termoventilatore con questo termometro**. La regola segue un solo
+termometro: attivarla nel dettaglio di un altro la sposta lì. Ogni minuto Termometri
+legge dal DIRIGERA lo stato della presa e decide:
+
+- accende quando la temperatura è sotto la soglia (predefinita 18 °C), tutti i giorni
+  tra le 7:30 e le 20:00, con te vicino al Mac e con una misura degli ultimi 20 minuti;
+- spegne quando la temperatura arriva alla soglia più l’isteresi (predefinita 19 °C),
+  fuori dalla fascia, quando non sei più vicino, dopo la durata massima di
+  un’accensione (predefinita 1 ora) o quando l’ultima misura ha più di 20 minuti;
+- tra un’accensione e la successiva passano almeno 10 minuti, e per la temperatura
+  raggiunta resta acceso almeno 10 minuti; gli altri motivi spengono subito.
+
+Soglia, temperatura di spegnimento e durata massima si cambiano nella sezione; la fascia
+oraria per ora è fissa. Durante un’accensione il termometro della regola viene letto ogni
+5 minuti con un collegamento diretto, senza ricerca; i quarti d’ora restano al controllo
+di tutti i termometri. Fuori da un’accensione non ci sono letture in più, per non
+consumare le batterie.
+
+Prima di accendere, Termometri crea sul DIRIGERA due scene di sicurezza: “Termometri:
+spegne dopo … min”, che spegne la presa 5 minuti dopo la durata massima da ogni
+accensione, anche fatta a mano, e “Termometri: spegne alle 20:00”. L’hub le esegue da
+solo, anche con il Mac spento, in stop o fuori rete. Senza le scene il termoventilatore
+non si accende. Termometri le ricontrolla ogni 10 minuti e le ricrea se le cancelli
+nell’app IKEA; quando cambi la durata massima crea la scena nuova prima di cancellare la
+vecchia; disattivando la regola le cancella. Tocca solo le scene il cui nome comincia
+con “Termometri: ”: le tue restano. Una scena di Termometri rinominata nell’app IKEA
+diventa tua, e Termometri ne crea un’altra. L’ora delle scene è quella del DIRIGERA,
+che deve avere lo stesso fuso orario del Mac.
+
+Quando il Mac va in stop o si spegne, e quando Termometri si chiude, un’accensione
+della regola viene spenta, aspettando l’hub al massimo 2 secondi; se non risponde in
+tempo, la spegne la scena di sicurezza. Dopo un riavvio di Termometri un’accensione
+della regola prosegue da dove era rimasta. Durante un’accensione la presa scelta non si
+cambia e il DIRIGERA non si può dimenticare. Se dimentichi il DIRIGERA con la regola
+attiva, le scene restano sull’hub: cancellale dall’app IKEA.
+
+Se accendi o spegni la presa a mano, dall’app IKEA o dal pulsante, Termometri se ne
+accorge da due letture e mette la regola in pausa per 2 ore, al massimo fino alla fine
+della fascia. La regola non spegne mai un’accensione fatta a mano, ma la scena di
+sicurezza sì, dopo la durata massima più 5 minuti. Il pannello del menu mostra una riga
+quando la regola tiene acceso il termoventilatore o non riesce a funzionare, per
+esempio senza DIRIGERA o senza scene di sicurezza.
+
+Mentre la regola è attiva, ogni accensione, della regola o a mano, viene registrata
+nello storico: inizio e fine, motivo dello spegnimento, contatore dei consumi della
+presa e temperature della stanza e del sensore esterno all’inizio e alla fine. Servirà
+a regolare soglie e durata. Termometri decide solo mentre è aperto e il Mac è sveglio.
 
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.
@@ -272,9 +323,12 @@ presenta quel certificato. Senza questo elemento il DIRIGERA risulta non abbinat
 Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una copia di
 indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni avvio.
 Alla voce `presence.v1` ci sono identificativi e nomi dei dispositivi scelti per la
-presenza, la soglia e il ritardo; i segnali non vengono salvati.
+presenza, la soglia e il ritardo; i segnali non vengono salvati. Alla voce
+`heaterRule.v1` ci sono le impostazioni della regola e alla voce `heaterRuleState.v1`
+il suo stato: l’accensione in corso, l’ultimo comando e l’eventuale pausa.
 
-Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
+Tutte le letture storiche e le accensioni del termoventilatore (tabella
+`heater_sessions`) sono conservate, senza cancellazioni automatiche, in:
 
 ```text
 ~/Library/Application Support/Termometri/history.sqlite
@@ -295,11 +349,14 @@ Lo script compila l’app, esegue i test, controlla Info.plist e verifica la fir
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
 condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
-abbinamento, scelta della presa) e presenza (media del segnale, soglia, ritardo di assenza,
-scelta dei dispositivi).
+abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
+segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore
+(tabella di decisione, sessioni nello storico) e automazione (scene prima di accendere,
+comandi falliti, ripresa dopo un riavvio, interventi a mano, stop e uscita).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi, e per il DIRIGERA e la presenza anche le preferenze, sono sostituiti
-in memoria; i test della presenza ricevono avvistamenti finti, senza Bluetooth.
+il Portachiavi, e per il DIRIGERA, la presenza e la regola anche le preferenze, sono
+sostituiti in memoria; i test della presenza ricevono avvistamenti finti, senza Bluetooth;
+quelli dell’automazione usano un DIRIGERA finto e uno storico in un file temporaneo.
 I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
 non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
@@ -315,7 +372,9 @@ Un invio reale a PWSweather richiede una stazione, una chiave valida e attivazio
 esplicita nell’app.
 Per verificare il DIRIGERA, abbina l’hub, scegli la presa e confronta stato e potenza
 con l’app IKEA Home smart; controlla anche l’impronta del certificato con il comando
-della sezione Termoventilatore.
+della sezione Termoventilatore. Per provare la regola senza aspettare il freddo, alza la
+soglia sopra la temperatura della stanza: entro due minuti la presa si accende e le due
+scene “Termometri: …” compaiono nell’app IKEA; riporta poi la soglia al valore di prima.
 
 ## Riferimenti
 
