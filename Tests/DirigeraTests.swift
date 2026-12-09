@@ -38,6 +38,52 @@ private let certificateA = Data(base64Encoded: "MIIBYTCCAQagAwIBAgIUIeLwu7ZJbqny
 private let certificateB = Data(base64Encoded: "MIIBXzCCAQagAwIBAgIUS+Jdz03mBgCOTO4sI3GyuatqT6gwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLaHViLWIubG9jYWwwHhcNMjYxMjA5MTMzOTAwWhcNMzYxMjA2MTMzOTAwWjAWMRQwEgYDVQQDDAtodWItYi5sb2NhbDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBBdQcWN7CaSDctj8RSSRwDrc/rNs6gCp77OttZxKaxwbgfCBr+rLQSpyP5NKsMJiDE7OUvzdr5GRnoe/IXMwMejMjAwMB0GA1UdDgQWBBQYaFS5Tbj6dpOjRnAGAmLQBqYujDAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIEYrWk26usU5KfMZKwxtQnIjYKqCIcBg6ZgEiJz1+94ZAiAYUHtn9Ne9HgoPv6Mw1z4ul1CJ49vG+qQQXPQzgpXcQA==")!
 private let fingerprintA = "2e5986a13ad1af3d1697048da39ade20a694b229bed46dad5d7f87008127ee2a"
 
+private let outletID = "af4875a3-6644-4953-a72f-169d20c124b9_1"
+
+/// GET /v1/devices/{id} for one outlet, shaped like the entries of the list.
+private let outletJSON = """
+{"id": "af4875a3-6644-4953-a72f-169d20c124b9_1", "type": "outlet", "deviceType": "outlet",
+ "relationId": "af4875a3-6644-4953-a72f-169d20c124b9", "isReachable": true,
+ "attributes": {"customName": "TermoVentilatore", "isOn": false}}
+"""
+
+/// Triggers and actions as the hub returned them on 2026-12-09 for a scene created like scene B with 120 s
+/// (it adds trigger ids, an `endTrigger` copy, an `app` trigger and the action's `deviceId`); id and info added here.
+private let sceneBReply = """
+{"id":"f137fd19-f0bc-4e8e-a77b-c58d90e3b192","info":{"name":"Termometri: spegne dopo 2 min","icon":"scenes_clean_sparkles"},\
+"type":"customScene","triggers":[{"id":"b55331dc-70a3-4c36-82ea-27f7192c6a19","type":"event","disabled":false,\
+"trigger":{"days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],"deviceId":"af4875a3-6644-4953-a72f-169d20c124b9_1",\
+"filter":{"attribute":{"isOn":true}}},"endTrigger":{"type":"duration","trigger":{"duration":120}},\
+"endTriggerEvent":{"type":"duration","trigger":{"duration":120}}},\
+{"id":"ffd3a1da-2bc0-4ffd-bf37-5ce3efbd1a26","type":"app","disabled":false}],\
+"actions":[{"id":"af4875a3-6644-4953-a72f-169d20c124b9_1","type":"device",\
+"deviceId":"af4875a3-6644-4953-a72f-169d20c124b9_1","enabled":true,"attributes":{"isOn":true}}]}
+"""
+
+/// Scene C with the same hub additions as scene B. Only `nextTriggerAt` was printed for C on 2026-12-09.
+private let sceneCReply = """
+{"id":"60610e1a-9661-47dd-8615-b50ac5dfc1f6","info":{"name":"Termometri: spegne alle 20:00","icon":"scenes_moon"},\
+"type":"customScene","triggers":[{"id":"c1","type":"time","disabled":false,\
+"trigger":{"days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],"time":"20:00"}},\
+{"id":"c2","type":"app","disabled":false}],\
+"actions":[{"id":"af4875a3-6644-4953-a72f-169d20c124b9_1","type":"device",\
+"deviceId":"af4875a3-6644-4953-a72f-169d20c124b9_1","enabled":true,"attributes":{"isOn":false}}]}
+"""
+
+/// A scene the user made in the IKEA app, with a trigger and an action Termometri does not know.
+private let userSceneReply = """
+{"id":"u-1","info":{"name":"Buonanotte","icon":"scenes_moon"},"type":"userScene",\
+"triggers":[{"id":"t1","type":"sunriseSunset","trigger":{"days":["Mon"],"type":"sunset","offset":-30}}],\
+"actions":[{"id":"lamp_1","type":"device","enabled":true,"attributes":{"lightLevel":40}}]}
+"""
+
+/// Same JSON value, whatever the key order.
+private func sameJSON(_ data: Data?, _ expected: String) -> Bool {
+    guard let data, let actual = try? JSONSerialization.jsonObject(with: data) as? NSObject,
+          let wanted = try? JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSObject else { return false }
+    return actual.isEqual(wanted)
+}
+
 // MARK: HTTP stub
 
 private enum StubReply {
@@ -265,6 +311,12 @@ private final class FakeHub: DirigeraHubAPI, @unchecked Sendable {
         if let startGate { await startGate.wait() }
         return try startReply.get()
     }
+    // The connection never switches the outlet nor touches scenes.
+    func device(id: String) async throws -> DirigeraDevice { throw DirigeraError.unexpectedResponse(501) }
+    func setOutlet(id: String, isOn: Bool) async throws { throw DirigeraError.unexpectedResponse(501) }
+    func scenes() async throws -> [DirigeraScene] { throw DirigeraError.unexpectedResponse(501) }
+    func createScene(_ scene: DirigeraSafetyScene) async throws { throw DirigeraError.unexpectedResponse(501) }
+    func deleteScene(id: String) async throws { throw DirigeraError.unexpectedResponse(501) }
 }
 
 private struct HubCall: Equatable {
@@ -326,6 +378,9 @@ struct DirigeraTests {
             try requestGuard()
             try await pairingClientStatus()
             try await hubClientStatus()
+            try heaterRequestShapes()
+            try safetyScenes()
+            try await heaterClientStatus()
             try await sessionInvalidation()
             try await pairingFlow()
             try await connectionPairing()
@@ -335,7 +390,7 @@ struct DirigeraTests {
             try await connectionCancellation()
             try await connectionForget()
             try await connectionKeychainAtStart()
-            print("17 test DIRIGERA superati, nessuna rete e nessun accesso al Portachiavi reale.")
+            print("20 test DIRIGERA superati, nessuna rete e nessun accesso al Portachiavi reale.")
         } catch {
             print("Test DIRIGERA non superato: \(error)")
             exit(1)
@@ -591,6 +646,234 @@ struct DirigeraTests {
         state.reset([.redirect(toHost: "evil.example"), .status(200, devicesJSON)])
         try await expectError(.unexpectedResponse(302), "redirect") { try await client.devices() }
         try check(state.recorded().compactMap { $0.url?.host } == ["hub.local"], "the redirect was followed")
+    }
+
+    static func heaterRequestShapes() throws {
+        let on = try DirigeraRequests.setOutlet(host: "hub.local", token: "secret-token", id: outletID, isOn: true)
+        try check(on.httpMethod == "PATCH", "switch method")
+        try check(on.url?.absoluteString == "https://hub.local:8443/v1/devices/\(outletID)", "switch URL")
+        try check(on.value(forHTTPHeaderField: "Content-Type") == "application/json", "switch content type")
+        try check(String(data: on.httpBody ?? Data(), encoding: .utf8) == #"[{"attributes":{"isOn":true}}]"#, "switch on body")
+        let off = try DirigeraRequests.setOutlet(host: "hub.local", token: "secret-token", id: outletID, isOn: false)
+        try check(String(data: off.httpBody ?? Data(), encoding: .utf8) == #"[{"attributes":{"isOn":false}}]"#, "switch off body")
+
+        let device = try DirigeraRequests.device(host: "hub.local", token: "secret-token", id: outletID)
+        try check(device.httpMethod == "GET" && device.url?.absoluteString == "https://hub.local:8443/v1/devices/\(outletID)",
+                  "device request \(device.url?.absoluteString ?? "-")")
+
+        let scenes = try DirigeraRequests.scenes(host: "hub.local", token: "secret-token")
+        try check(scenes.httpMethod == "GET" && scenes.url?.absoluteString == "https://hub.local:8443/v1/scenes", "scenes request")
+
+        // The bodies of the two scenes as the hub accepted them on 2026-12-09.
+        let days = #"["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]"#
+        let maxDuration = try DirigeraRequests.createScene(host: "hub.local", token: "secret-token",
+                                                           scene: .maxDuration(outletID: outletID, seconds: 3900))
+        try check(maxDuration.httpMethod == "POST" && maxDuration.url?.absoluteString == "https://hub.local:8443/v1/scenes",
+                  "create scene request")
+        try check(maxDuration.value(forHTTPHeaderField: "Content-Type") == "application/json", "create scene content type")
+        try check(sameJSON(maxDuration.httpBody, """
+        {"info":{"name":"Termometri: spegne dopo 65 min","icon":"scenes_clean_sparkles"},"type":"customScene",
+         "triggers":[{"type":"event","trigger":{"days":\(days),"deviceId":"\(outletID)","filter":{"attribute":{"isOn":true}}},
+                      "endTriggerEvent":{"type":"duration","trigger":{"duration":3900}}}],
+         "actions":[{"id":"\(outletID)","type":"device","enabled":true,"attributes":{"isOn":true}}]}
+        """), "scene B body \(String(data: maxDuration.httpBody ?? Data(), encoding: .utf8) ?? "-")")
+        let dailyOff = try DirigeraRequests.createScene(host: "hub.local", token: "secret-token",
+                                                        scene: .dailyOff(outletID: outletID, minute: 7 * 60 + 5))
+        try check(sameJSON(dailyOff.httpBody, """
+        {"info":{"name":"Termometri: spegne alle 07:05","icon":"scenes_moon"},"type":"customScene",
+         "triggers":[{"type":"time","trigger":{"days":\(days),"time":"07:05"}}],
+         "actions":[{"id":"\(outletID)","type":"device","enabled":true,"attributes":{"isOn":false}}]}
+        """), "scene C body \(String(data: dailyOff.httpBody ?? Data(), encoding: .utf8) ?? "-")")
+
+        let delete = try DirigeraRequests.deleteScene(host: "hub.local", token: "secret-token", id: "f137fd19-f0bc")
+        try check(delete.httpMethod == "DELETE" && delete.url?.absoluteString == "https://hub.local:8443/v1/scenes/f137fd19-f0bc",
+                  "delete scene request")
+
+        for request in [on, off, device, scenes, maxDuration, dailyOff, delete] {
+            try check(request.value(forHTTPHeaderField: "Authorization") == "Bearer secret-token", "token on \(request.url!)")
+            try check(request.cachePolicy == .reloadIgnoringLocalCacheData && request.timeoutInterval == 10,
+                      "cache and timeout on \(request.url!)")
+        }
+
+        // Identifiers go into the path: nothing that could leave it or reach another endpoint.
+        for id in ["", "../scenes", "a/b", "x?y", "x#y", "a b", "%2e%2e", String(repeating: "a", count: 129)] {
+            for build in [{ try DirigeraRequests.setOutlet(host: "hub.local", token: "t", id: id, isOn: true) },
+                          { try DirigeraRequests.device(host: "hub.local", token: "t", id: id) },
+                          { try DirigeraRequests.deleteScene(host: "hub.local", token: "t", id: id) }] {
+                do {
+                    _ = try build()
+                    throw DirigeraTestFailure(description: "identifier \(id) accepted")
+                } catch DirigeraError.malformedResponse {}
+            }
+        }
+        do {
+            _ = try DirigeraRequests.createScene(host: "hub.local", token: "t", scene: .dailyOff(outletID: "../x", minute: 0))
+            throw DirigeraTestFailure(description: "scene for an invalid outlet accepted")
+        } catch DirigeraError.malformedResponse {}
+    }
+
+    static func safetyScenes() throws {
+        // Values the app hands over are brought into the hub's range.
+        try check(DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 3600.2)
+                  == .maxDuration(outletID: outletID, seconds: 3601), "durations round up to whole seconds")
+        try check(DirigeraSafetyScene.dailyOff(outletID: outletID, minute: 24 * 60)
+                  == .dailyOff(outletID: outletID, minute: 0), "24:00 is midnight")
+
+        try check(DirigeraSafetyScene.parse(Data(sceneBReply.utf8)) == .maxDuration(outletID: outletID, seconds: 120),
+                  "the hub's reply for scene B")
+        try check(DirigeraSafetyScene.parse(Data(sceneCReply.utf8)) == .dailyOff(outletID: outletID, minute: 20 * 60),
+                  "scene C")
+        try check(DirigeraSafetyScene.parse(Data(userSceneReply.utf8)) == nil, "a scene of the user")
+        try check(DirigeraSafetyScene.parse(Data("[]".utf8)) == nil, "not a scene")
+        for scene in [DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 3900),
+                      .dailyOff(outletID: outletID, minute: 0), .dailyOff(outletID: outletID, minute: 23 * 60 + 59)] {
+            let body = try DirigeraRequests.createScene(host: "hub.local", token: "t", scene: scene).httpBody ?? Data()
+            try check(DirigeraSafetyScene.parse(body) == scene, "what Termometri sends reads back as \(scene)")
+        }
+
+        // Changes made in the IKEA app, or a format this version does not know: no longer a safety scene.
+        let changedB = [
+            ("trigger disabled", #""type":"event","disabled":false"#, #""type":"event","disabled":true"#),
+            ("a day less", #""days":["Mon","Tue","#, #""days":["Tue","#),
+            ("no end", #""endTriggerEvent":{"type":"duration","trigger":{"duration":120}}"#, #""endTriggerEvent":null"#),
+            ("end at a time", #""endTriggerEvent":{"type":"duration","trigger":{"duration":120}}"#,
+             #""endTriggerEvent":{"type":"time","trigger":{"time":"10:00"}}"#),
+            ("end of another kind", #""endTriggerEvent":{"type":"duration","trigger":{"duration":120}}"#,
+             #""endTriggerEvent":{"type":"sunriseSunset","trigger":{"duration":120}}"#),
+            ("zero duration", #""endTriggerEvent":{"type":"duration","trigger":{"duration":120}}"#,
+             #""endTriggerEvent":{"type":"duration","trigger":{"duration":0}}"#),
+            ("started by switching off", #""filter":{"attribute":{"isOn":true}}"#, #""filter":{"attribute":{"isOn":false}}"#),
+            ("started by another device", #""deviceId":"af4875a3-6644-4953-a72f-169d20c124b9_1","filter""#,
+             #""deviceId":"lamp_1","filter""#),
+            ("action disabled", #""enabled":true"#, #""enabled":false"#),
+            ("action switches off", #""attributes":{"isOn":true}}]"#, #""attributes":{"isOn":false}}]"#),
+            ("isOn as a number", #""attributes":{"isOn":true}}]"#, #""attributes":{"isOn":1}}]"#),
+            ("second action", #""attributes":{"isOn":true}}]"#,
+             #""attributes":{"isOn":true}},{"id":"lamp_1","type":"device","enabled":true,"attributes":{"isOn":true}}]"#),
+            ("second trigger", #"{"id":"ffd3a1da-2bc0-4ffd-bf37-5ce3efbd1a26","type":"app","disabled":false}"#,
+             #"{"id":"x","type":"time","trigger":{"days":["Mon"],"time":"10:00"}}"#)
+        ]
+        let changedC = [
+            ("time out of range", #""time":"20:00""#, #""time":"24:00""#),
+            ("time with seconds", #""time":"20:00""#, #""time":"20:00:00""#),
+            ("time without a leading zero", #""time":"20:00""#, #""time":"7:05""#),
+            ("action switches on", #""attributes":{"isOn":false}}]"#, #""attributes":{"isOn":true}}]"#),
+            ("with an end", #""time":"20:00"}}"#, #""time":"20:00"},"endTriggerEvent":{"type":"duration","trigger":{"duration":60}}}"#)
+        ]
+        for (fixture, changes) in [(sceneBReply, changedB), (sceneCReply, changedC)] {
+            for (label, from, to) in changes {
+                try check(fixture.components(separatedBy: from).count == 2, "\(label): \(from) appears once")
+                let changed = fixture.replacingOccurrences(of: from, with: to)
+                try check(DirigeraSafetyScene.parse(Data(changed.utf8)) == nil, "\(label) is not a safety scene")
+            }
+        }
+
+        let list = try DirigeraScene.decodeList(Data("[\(sceneBReply),\(userSceneReply),\(sceneCReply)]".utf8))
+        try check(list.map(\.id) == ["f137fd19-f0bc-4e8e-a77b-c58d90e3b192", "u-1", "60610e1a-9661-47dd-8615-b50ac5dfc1f6"],
+                  "scene ids \(list.map(\.id))")
+        try check(list.map(\.name) == ["Termometri: spegne dopo 2 min", "Buonanotte", "Termometri: spegne alle 20:00"],
+                  "scene names")
+        try check(list.map(\.safety) == [.maxDuration(outletID: outletID, seconds: 120), nil,
+                                         .dailyOff(outletID: outletID, minute: 20 * 60)], "safety scenes in the list")
+        // One scene in an unexpected shape does not hide the others.
+        let odd = #"{"id":"odd","info":{"name":"Strana"},"triggers":"none","actions":7}"#
+        let withOdd = try DirigeraScene.decodeList(Data("[\(odd),\(sceneCReply)]".utf8))
+        try check(withOdd.map(\.safety) == [nil, .dailyOff(outletID: outletID, minute: 20 * 60)], "an odd scene")
+        for body in [#"{"id":"x"}"#, #"[{"info":{"name":"no id"}}]"#, "not json"] {
+            do {
+                _ = try DirigeraScene.decodeList(Data(body.utf8))
+                throw DirigeraTestFailure(description: "\(body) decoded as a scene list")
+            } catch DirigeraError.malformedResponse {}
+        }
+
+        // Only scenes named by Termometri are created or deleted, one per wanted scene.
+        func scene(_ id: String, _ name: String, _ safety: DirigeraSafetyScene?) -> DirigeraScene {
+            DirigeraScene(id: id, name: name, safety: safety)
+        }
+        let hourB = DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 3900)
+        let eightC = DirigeraSafetyScene.dailyOff(outletID: outletID, minute: 20 * 60)
+        let current = [
+            scene("s1", "Termometri: spegne dopo 65 min", hourB),
+            scene("u1", "Buonanotte", nil),
+            scene("u2", "Spegni la stufa", eightC),
+            scene("s2", "Termometri: spegne alle 20:00", eightC),
+            scene("s3", "Termometri: spegne dopo 65 min", hourB),
+            scene("s4", "Termometri: spegne dopo 2 min", .maxDuration(outletID: outletID, seconds: 120)),
+            scene("s5", "Termometri: spegne alle 20:00", nil)
+        ]
+        var plan = DirigeraSafetyScene.changes(current: current, wanted: [hourB, eightC])
+        try check(plan.create.isEmpty && plan.delete == ["s3", "s4", "s5"], "duplicates, old and edited scenes go: \(plan)")
+        let twoHours = DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 7500)
+        plan = DirigeraSafetyScene.changes(current: current, wanted: [twoHours, eightC])
+        try check(plan.create == [twoHours] && plan.delete == ["s1", "s3", "s4", "s5"], "a new duration: \(plan)")
+        plan = DirigeraSafetyScene.changes(current: current, wanted: [])
+        try check(plan.create.isEmpty && plan.delete == ["s1", "s2", "s3", "s4", "s5"], "automation off: \(plan)")
+        let other = [DirigeraSafetyScene.maxDuration(outletID: "other_1", seconds: 3900), .dailyOff(outletID: "other_1", minute: 1200)]
+        plan = DirigeraSafetyScene.changes(current: current, wanted: other)
+        try check(plan.create == other && plan.delete == ["s1", "s2", "s3", "s4", "s5"], "another outlet: \(plan)")
+    }
+
+    static func heaterClientStatus() async throws {
+        let state = DirigeraHTTPStub.state
+        let client = try DirigeraHubClient(host: "hub.local", pinnedFingerprint: fingerprintA, token: "secret-token",
+                                           configuration: stubConfiguration())
+        let scene = DirigeraSafetyScene.maxDuration(outletID: outletID, seconds: 3900)
+
+        state.reset([.status(202, "")])
+        try await client.setOutlet(id: outletID, isOn: true)
+        state.reset([.status(200, outletJSON)])
+        let outlet = try await client.device(id: outletID)
+        try check(outlet.id == outletID && outlet.name == "TermoVentilatore" && outlet.isOn == false, "one device: \(outlet)")
+        state.reset([.status(200, "[\(sceneBReply),\(userSceneReply)]")])
+        let listed = try await client.scenes()
+        try check(listed.map(\.safety) == [.maxDuration(outletID: outletID, seconds: 120), nil], "scene list")
+        state.reset([.status(201, #"{"id":"6e991868-c687-4c71-9288-4dab33f0ba0e"}"#)])
+        try await client.createScene(scene)
+        state.reset([.status(204, "")])
+        try await client.deleteScene(id: "6e991868-c687-4c71-9288-4dab33f0ba0e")
+        state.reset([.status(404, "")])
+        try await client.deleteScene(id: "6e991868-c687-4c71-9288-4dab33f0ba0e")
+
+        // Every request goes through the same authorized send: same token, same pin, same meaning of a failure.
+        let calls: [(String, () async throws -> Void)] = [
+            ("switch", { try await client.setOutlet(id: outletID, isOn: false) }),
+            ("device", { _ = try await client.device(id: outletID) }),
+            ("scenes", { _ = try await client.scenes() }),
+            ("create scene", { try await client.createScene(scene) }),
+            ("delete scene", { try await client.deleteScene(id: "s-1") })
+        ]
+        for (label, call) in calls {
+            for (reply, expected) in [(StubReply.status(401, ""), DirigeraError.unauthorized),
+                                      (.status(500, ""), .unexpectedResponse(500)),
+                                      (.transportFailure, .unreachable),
+                                      (.trustedChallenge(certificateB), .certificateMismatch),
+                                      (.redirect(toHost: "evil.example"), .unexpectedResponse(302))] {
+                state.reset([reply])
+                try await expectError(expected, "\(label) \(reply)", call)
+                let sent = state.recorded()
+                try check(sent.count == 1 && sent[0].url?.host == "hub.local"
+                          && sent[0].value(forHTTPHeaderField: "Authorization") == "Bearer secret-token",
+                          "\(label): one request to the hub, with the token")
+            }
+        }
+
+        for (label, call) in calls.prefix(2) {
+            state.reset([.status(404, "")])
+            try await expectError(.deviceNotFound, "\(label) of an outlet that is gone", call)
+        }
+        state.reset([.status(404, "")])
+        try await expectError(.unexpectedResponse(404), "scene list not found") { try await client.scenes() }
+        state.reset([.status(404, "")])
+        try await expectError(.unexpectedResponse(404), "scene creation not found") { try await client.createScene(scene) }
+        state.reset([.status(200, "[]")])
+        try await expectError(.malformedResponse, "a list for one device") { try await client.device(id: outletID) }
+        state.reset([.status(200, "{}")])
+        try await expectError(.malformedResponse, "an object for the scene list") { try await client.scenes() }
+
+        // An invalid identifier never reaches the hub.
+        state.reset([.status(202, "")])
+        try await expectError(.malformedResponse, "invalid outlet") { try await client.setOutlet(id: "../scenes", isOn: true) }
+        try check(state.recorded().isEmpty, "nothing sent for an invalid identifier")
     }
 
     /// Dropping a client closes its URLSession.
