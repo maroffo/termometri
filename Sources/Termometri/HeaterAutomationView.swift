@@ -102,7 +102,7 @@ struct HeaterAutomationView: View {
                 .font(.caption.monospaced()).textSelection(.enabled)
             Text("Presentato ora: \(Self.grouped(changed.fingerprint))")
                 .font(.caption.monospaced()).textSelection(.enabled)
-            Text("Accetta solo se hai appena aggiornato il DIRIGERA. Se non sai perché il certificato è cambiato, premi Non accettare: potrebbe essere un altro dispositivo della rete che si spaccia per l’hub.")
+            Text("Accetta solo se hai appena aggiornato o sostituito il DIRIGERA. Se non sai perché il certificato è cambiato, premi Non accettare: potrebbe essere un altro dispositivo della rete che si spaccia per l’hub.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Accetta il nuovo certificato e abbina") { connection.acceptChangedCertificate() }

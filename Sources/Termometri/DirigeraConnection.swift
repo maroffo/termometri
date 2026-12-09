@@ -41,20 +41,29 @@ final class DirigeraConnection: ObservableObject {
          makeHubAPI: ((String, String, String) throws -> any DirigeraHubAPI)? = nil,
          pairingTimeout: TimeInterval = 120, pollInterval: TimeInterval = 2) {
         self.defaults = defaults
-        self.secrets = secrets ?? DirigeraKeychain()
+        let store = secrets ?? DirigeraKeychain()
+        self.secrets = store
         self.makePairingAPI = makePairingAPI ?? { host in try DirigeraPairingClient(host: host) }
         self.makeHubAPI = makeHubAPI ?? { host, pin, token in
             try DirigeraHubClient(host: host, pinnedFingerprint: pin, token: token)
         }
         self.pairingTimeout = pairingTimeout
         self.pollInterval = pollInterval
-        var saved = DirigeraConfiguration()
-        if let data = defaults.data(forKey: Self.preferenceKey),
-           let decoded = try? JSONDecoder().decode(DirigeraConfiguration.self, from: data) {
-            saved = decoded
+        let stored = defaults.data(forKey: Self.preferenceKey)
+            .flatMap { try? JSONDecoder().decode(DirigeraConfiguration.self, from: $0) } ?? DirigeraConfiguration()
+        // The Keychain item decides whether the hub is paired, and with which address and certificate;
+        // the preferences add the outlet.
+        var saved = stored
+        do {
+            let secret = try store.read()
+            saved.host = secret?.host
+            saved.certificateSHA256 = secret?.certificateSHA256
+        } catch {
+            // Unreadable: the preferences copy stands, so the panel offers Dimentica and the first refresh says why.
         }
         configuration = saved
         message = saved.host.map { "Abbinato al DIRIGERA \($0)." } ?? "Nessun DIRIGERA abbinato."
+        if saved != stored { persist() }
     }
 
     var isPaired: Bool { configuration.host != nil && configuration.certificateSHA256 != nil }
@@ -87,7 +96,7 @@ final class DirigeraConnection: ObservableObject {
         pair(host: saved.host, expectedCertificate: saved.certificateSHA256, pairedCertificate: saved.certificateSHA256)
     }
 
-    /// The user compared the fingerprints and accepts the new certificate: pair with exactly that one.
+    /// The user accepts the new certificate (the hub was just updated or replaced): pair with exactly that one.
     func acceptChangedCertificate() {
         guard let changed = changedCertificate else { return }
         pair(host: changed.host, expectedCertificate: changed.fingerprint, pairedCertificate: changed.paired)
@@ -96,7 +105,7 @@ final class DirigeraConnection: ObservableObject {
     func refuseChangedCertificate() {
         guard changedCertificate != nil else { return }
         changedCertificate = nil
-        message = "Abbinamento annullato: il nuovo certificato non è stato accettato. Termometri continua a usare solo quello abbinato."
+        message = "Abbinamento annullato: il nuovo certificato non è stato accettato e Termometri continua a usare solo quello abbinato. Se scopri che il DIRIGERA è stato aggiornato o sostituito, premi Abbina di nuovo e accettalo."
     }
 
     /// `pairedCertificate` is the one in the Keychain item, shown next to a changed certificate.
@@ -130,8 +139,11 @@ final class DirigeraConnection: ObservableObject {
                 if case .certificateChanged(let fingerprint)? = error as? DirigeraError, let pairedCertificate {
                     self.changedCertificate = ChangedCertificate(host: validHost, paired: pairedCertificate,
                                                                  fingerprint: fingerprint)
+                    // Different from the expected one after an accept: yet another certificate answered.
+                    self.message = expectedCertificate == pairedCertificate ? Self.describe(error) : Self.changedAgain
+                } else {
+                    self.message = Self.describe(error, paired: pairedCertificate != nil)
                 }
-                self.message = Self.describe(error)
                 return
             }
             guard let self, self.generation == generation, !Task.isCancelled else { return }
@@ -179,12 +191,6 @@ final class DirigeraConnection: ObservableObject {
                 // Host and certificate come from the Keychain item, never from the editable preferences.
                 api = try makeHubAPI(secret.host, secret.certificateSHA256, secret.token)
                 host = secret.host
-                // The copy in the preferences, shown in the panel, follows the item.
-                if configuration.host != secret.host || configuration.certificateSHA256 != secret.certificateSHA256 {
-                    configuration = DirigeraConfiguration(host: secret.host, certificateSHA256: secret.certificateSHA256,
-                                                          outletID: configuration.outletID)
-                    persist()
-                }
             } catch {
                 message = Self.describe(error)
                 return
@@ -209,7 +215,7 @@ final class DirigeraConnection: ObservableObject {
                     self.devicesFetchedAt = nil
                     self.hub = nil
                 }
-                self.message = Self.describe(error)
+                self.message = Self.describe(error, paired: true)
             }
             self?.isLoading = false
             self?.task = nil
@@ -253,8 +259,15 @@ final class DirigeraConnection: ObservableObject {
         }
     }
 
-    private static func describe(_ error: Error) -> String {
-        if let error = error as? LocalizedError, let text = error.errorDescription { return text }
-        return DirigeraError.unreachable.errorDescription ?? ""
+    /// Added when a paired hub does not answer: re-pair would go back to the same address.
+    static let movedHint = "Se hai sostituito il DIRIGERA o ha cambiato indirizzo, premi Dimentica il DIRIGERA e abbinalo con l’indirizzo nuovo, come la prima volta."
+    static let changedAgain = "Il DIRIGERA presenta un certificato ancora diverso da quello appena accettato. Non accettarlo se non sai perché è cambiato di nuovo."
+
+    private static func describe(_ error: Error, paired: Bool = false) -> String {
+        guard let error = error as? LocalizedError, let text = error.errorDescription else {
+            return DirigeraError.unreachable.errorDescription ?? ""
+        }
+        if paired, error as? DirigeraError == .unreachable { return text + " " + movedHint }
+        return text
     }
 }

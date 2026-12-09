@@ -49,6 +49,8 @@ private enum StubReply {
     /// Hands this certificate to the guard of the request itself and answers `[]` only if it is accepted.
     /// URLSession drops the trust object of a challenge sent through a URLProtocol, so the guard is called directly.
     case trustedChallenge(Data)
+    /// Never answers: the request ends only when its task is cancelled.
+    case hang
 }
 
 private final class StubState: @unchecked Sendable {
@@ -108,6 +110,8 @@ private final class DirigeraHTTPStub: URLProtocol, URLAuthenticationChallengeSen
             client?.urlProtocol(self, didReceive: URLAuthenticationChallenge(
                 protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
                 failureResponse: nil, error: nil, sender: self))
+        case .hang:
+            break
         case .trustedChallenge(let certificate):
             guard let requestGuard = task?.delegate as? DirigeraRequestGuard else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -582,6 +586,19 @@ struct DirigeraTests {
             try await expectError(expected, "devices \(reply)") { try await client.devices() }
         }
 
+        // A request cancelled while waiting for the hub ends as a cancellation, not as "unreachable".
+        state.reset([.hang])
+        let waiting = Task { try await client.devices() }
+        for _ in 0..<300 where state.recorded().isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        waiting.cancel()
+        do {
+            _ = try await waiting.value
+            throw DirigeraTestFailure(description: "a cancelled request returned devices")
+        } catch is CancellationError {
+        } catch {
+            throw DirigeraTestFailure(description: "a cancelled request ended as \(error)")
+        }
+
         state.reset([.redirect(toHost: "evil.example"), .status(200, devicesJSON)])
         try await expectError(.unexpectedResponse(302), "redirect") { try await client.devices() }
         try check(state.recorded().compactMap { $0.url?.host } == ["hub.local"], "the redirect was followed")
@@ -715,8 +732,18 @@ struct DirigeraTests {
             try check(tampered.message == "Abbinato al DIRIGERA hub.local.", "message names the Keychain host: \(tampered.message)")
             try check(tampered.configuration.host == "hub.local" && tampered.configuration.certificateSHA256 == "ab12",
                       "the preferences copy follows the Keychain item")
-            try check(makeConnection(factories, secrets: secrets, defaults: defaults).configuration.host == "hub.local",
-                      "the corrected copy is saved")
+
+            // At start the copy is realigned field by field, keeps the outlet and is saved.
+            let aligned = DirigeraConfiguration(host: "hub.local", certificateSHA256: "ab12", outletID: "bbbb_1")
+            for stale in [DirigeraConfiguration(host: "hub.local", certificateSHA256: "ff", outletID: "bbbb_1"),
+                          DirigeraConfiguration(host: "evil.local", certificateSHA256: "ab12", outletID: "bbbb_1")] {
+                try save(stale, in: defaults)
+                let restarted = makeConnection(factories, secrets: secrets, defaults: defaults)
+                try check(restarted.configuration == aligned, "\(stale) realigned to \(restarted.configuration)")
+                let saved = try defaults.data(forKey: DirigeraConnection.preferenceKey)
+                    .map { try JSONDecoder().decode(DirigeraConfiguration.self, from: $0) }
+                try check(saved == aligned, "the realigned copy is saved: \(String(describing: saved))")
+            }
         }
     }
 
@@ -750,6 +777,28 @@ struct DirigeraTests {
             try check(locked.message == DirigeraSecretError.saveFailed.errorDescription, "keychain save message")
         }
 
+        try await withDefaults { defaults in
+            // A paired hub that does not answer may have moved: the message adds the way out, a first pairing does not.
+            let unreachable = DirigeraError.unreachable.errorDescription ?? ""
+            let factories = Factories(pairing: FakePairing([.failure(.unreachable)]))
+            let connection = makeConnection(factories, secrets: MemorySecrets(), defaults: defaults)
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing }
+            try check(connection.message == unreachable, "first pairing: \(connection.message)")
+            factories.pairing = FakePairing([.success(credentials)])
+            connection.pair(host: "hub.local")
+            try await waitUntil { !connection.isPairing && !connection.isLoading }
+            let moved = unreachable + " " + DirigeraConnection.movedHint
+            factories.hub.set(.failure(.unreachable))
+            connection.refresh()
+            try await waitUntil { !connection.isLoading }
+            try check(connection.message == moved, "refresh of a paired hub: \(connection.message)")
+            factories.pairing = FakePairing([.failure(.unreachable)])
+            connection.repair()
+            try await waitUntil { !connection.isPairing }
+            try check(connection.message == moved, "re-pair: \(connection.message)")
+        }
+
         for failure in [DirigeraError.unauthorized, .certificateMismatch] {
             try await withDefaults { defaults in
                 // The list goes, the configuration stays, the next refresh builds a new client.
@@ -772,20 +821,33 @@ struct DirigeraTests {
         }
 
         try await withDefaults { defaults in
-            // Paired in the preferences, but the token is gone from the Keychain, or the Keychain refuses.
-            try save(DirigeraConfiguration(host: "hub.local", certificateSHA256: "ab12"), in: defaults)
+            // Paired in the preferences only: without the Keychain item there is no pairing, the outlet stays.
+            try save(DirigeraConfiguration(host: "hub.local", certificateSHA256: "ab12", outletID: "bbbb_1"), in: defaults)
             let factories = Factories(pairing: FakePairing([]))
             let secrets = MemorySecrets()
+            let orphan = makeConnection(factories, secrets: secrets, defaults: defaults)
+            try check(!orphan.isPaired && orphan.configuration == DirigeraConfiguration(outletID: "bbbb_1"),
+                      "no Keychain item, no pairing: \(orphan.configuration)")
+            try check(orphan.message == "Nessun DIRIGERA abbinato.", "no Keychain item message: \(orphan.message)")
+
+            // The token goes away while the app runs, or the Keychain refuses: no client, and the message says so.
+            secrets.secret = pairedSecret
             let connection = makeConnection(factories, secrets: secrets, defaults: defaults)
-            try check(connection.isPaired, "pairing read from the preferences")
+            try check(connection.isPaired && connection.configuration.host == "hub.local", "pairing read from the Keychain")
+            secrets.secret = nil
             connection.refresh()
             try check(!connection.isLoading && factories.hubCalls.isEmpty, "no client without a token")
             try check(connection.message == DirigeraSecretError.missing.errorDescription, "missing token message")
+            secrets.secret = pairedSecret
             secrets.fail = true
             connection.refresh()
             try check(!connection.isLoading && factories.hubCalls.isEmpty, "no client when the Keychain refuses")
             try check(connection.message == DirigeraSecretError.unavailable.errorDescription, "keychain read message")
 
+            // Unreadable at start: the preferences copy stands, so the panel can offer Dimentica.
+            try save(DirigeraConfiguration(host: "hub.local", certificateSHA256: "ab12"), in: defaults)
+            try check(makeConnection(factories, secrets: secrets, defaults: defaults).isPaired,
+                      "an unreadable item keeps the preferences copy")
             try save(DirigeraConfiguration(host: "hub.local"), in: defaults)
             try check(!makeConnection(factories, secrets: secrets, defaults: defaults).isPaired,
                       "a host without a certificate is not a pairing")
@@ -900,9 +962,25 @@ struct DirigeraTests {
             try check(third.polls.isEmpty && secrets.secret == pairedSecret, "accept pins exactly the certificate shown")
             try check(connection.changedCertificate == .init(host: "hub.local", paired: "ab12", fingerprint: "ef56"),
                       "the third certificate is reported against the paired one")
+            try check(connection.message == DirigeraConnection.changedAgain, "third certificate message: \(connection.message)")
 
             connection.forget()
             try check(connection.changedCertificate == nil, "forget drops a pending change")
+        }
+
+        try await withDefaults { defaults in
+            // Preferences lost, Keychain item kept: still paired, and a re-pair compares with the Keychain certificate.
+            let secrets = MemorySecrets()
+            secrets.secret = pairedSecret
+            let impostor = FakePairing([.success(DirigeraCredentials(token: "stolen", certificateSHA256: "cd34"))],
+                                       presented: "cd34")
+            let connection = makeConnection(Factories(pairing: impostor), secrets: secrets, defaults: defaults)
+            try check(connection.isPaired && connection.configuration.certificateSHA256 == "ab12",
+                      "the Keychain item decides the pairing")
+            connection.repair()
+            try await waitUntil { !connection.isPairing }
+            try check(connection.changedCertificate == .init(host: "hub.local", paired: "ab12", fingerprint: "cd34")
+                      && impostor.polls.isEmpty && secrets.secret == pairedSecret, "no trust on first use over a kept pairing")
         }
 
         try await withDefaults { defaults in

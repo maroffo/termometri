@@ -211,8 +211,10 @@ senza un motivo può essere un altro dispositivo della rete che si spaccia per l
 e il comando del Terminale non basta a escluderlo. La presa scelta resta; se l’hub
 abbinato non la elenca più, la sezione chiede di sceglierne un’altra.
 
-Se hai sostituito il DIRIGERA, o se il token non è più nel Portachiavi o non si
-riesce a leggere, premi **Dimentica il DIRIGERA** e abbina l’hub come la prima volta.
+Se hai sostituito il DIRIGERA o ha cambiato indirizzo, la sezione lo segnala come
+non raggiungibile: premi **Dimentica il DIRIGERA** e abbina l’hub con l’indirizzo
+nuovo. Come al primo abbinamento, Termometri si fida del primo certificato che
+riceve. Fai lo stesso se il token non è più nel Portachiavi o non si riesce a leggere.
 
 **Dimentica il DIRIGERA** cancella dal Mac indirizzo, impronta, presa scelta e
 token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
@@ -230,9 +232,10 @@ Questi identificativi sono mantenuti per compatibilità con i dati già salvati.
 
 Per il DIRIGERA, il token di accesso è nel servizio Portachiavi
 `local.max.Termometri.dirigera`, insieme all’indirizzo e all’impronta del certificato
-a cui appartiene: Termometri usa il token solo con quelli, anche per un nuovo
-abbinamento. Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una
-copia di indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni lettura.
+a cui appartiene: Termometri manda il token solo a quell’indirizzo e solo se l’hub
+presenta quel certificato. Senza questo elemento il DIRIGERA risulta non abbinato.
+Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una copia di
+indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni avvio.
 
 Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
 
@@ -257,8 +260,9 @@ persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regol
 condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi, e per il DIRIGERA anche le preferenze, sono sostituiti in memoria. I test non inviano dati reali, non leggono
-né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
+il Portachiavi, e per il DIRIGERA anche le preferenze, sono sostituiti in memoria.
+I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
+non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
 
 In alternativa, `make check` esegue lo stesso script e `git diff --check`.

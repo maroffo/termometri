@@ -27,11 +27,11 @@ enum DirigeraSecretError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable:
-            return "Impossibile leggere il token del DIRIGERA dal Portachiavi. Premi Dimentica il DIRIGERA e abbinalo di nuovo."
+            return "Impossibile leggere il token del DIRIGERA dal Portachiavi. Premi Dimentica il DIRIGERA, poi abbina l’hub come la prima volta."
         case .saveFailed:
             return "Impossibile salvare il token del DIRIGERA nel Portachiavi. Consenti l’accesso a Termometri e ripeti l’abbinamento."
         case .missing:
-            return "Il token del DIRIGERA non è più nel Portachiavi. Premi Dimentica il DIRIGERA e abbinalo di nuovo."
+            return "Il token del DIRIGERA non è più nel Portachiavi. Premi Dimentica il DIRIGERA, poi abbina l’hub come la prima volta."
         case .deleteFailed:
             return "Impossibile cancellare il token del DIRIGERA dal Portachiavi. Riprova, oppure eliminalo da Accesso Portachiavi (servizio \(DirigeraKeychain.service))."
         }
