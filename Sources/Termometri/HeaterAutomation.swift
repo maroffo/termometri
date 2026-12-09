@@ -50,6 +50,9 @@ final class HeaterAutomation: ObservableObject {
     static let stateKey = "heaterRuleState.v1"
     /// The scenes are checked again after this long, and at once when what they should be changes.
     static let sceneCheckInterval: TimeInterval = 10 * 60
+    /// The hub's scene list shows a change only a moment later: a list is trusted only this long after Termometri's
+    /// last change to the scenes.
+    static let sceneSettle: TimeInterval = 30
 
     @Published private(set) var configuration: HeaterRuleConfiguration
     @Published private(set) var state: HeaterRuleState
@@ -59,10 +62,11 @@ final class HeaterAutomation: ObservableObject {
     @Published private(set) var lastAction: String?
     @Published private(set) var problem: String?
     @Published private(set) var nextSessionRead: Date?
+    /// The outlet the rule follows: the chosen one, or the one chosen before until it is seen off or leaves the hub.
+    @Published private(set) var outletID: String?
 
     private let defaults: UserDefaults
     private let environment: Environment
-    private var outletID: String?
     private var outlets: Set<String>
     private var sceneCheck: (wanted: [DirigeraSafetyScene], at: Date)?
     private var lastSceneWrite: Date?
@@ -92,7 +96,8 @@ final class HeaterAutomation: ObservableObject {
         let saved = defaults.data(forKey: Self.stateKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         state = saved.state
         outletID = saved.outletID
-        outlets = saved.outlets
+        // State saved before `outlets` was kept has only the followed outlet.
+        outlets = saved.outlets.union(saved.outletID.map { [$0] } ?? [])
     }
 
     /// The minute timer, and the switch-off before sleep, shutdown and quit.
@@ -153,8 +158,8 @@ final class HeaterAutomation: ObservableObject {
         settingsChanged()
     }
 
-    /// After the hub is forgotten: what is running can no longer be read or switched, so it is closed here.
-    /// The heater, if on, is switched off by the hub's scene B.
+    /// After the hub is forgotten: what is running can no longer be read or switched, so it is closed here, and a
+    /// switch-on on its way stops or is undone. The heater, if on, is switched off by the hub's scene B.
     func forgetHub() {
         endLocally(.hubForgotten)
         problem = nil
@@ -191,7 +196,8 @@ final class HeaterAutomation: ObservableObject {
         environment.readNow(sensorID)
     }
 
-    private var isOpen: Bool { state.session != nil || state.manualSince != nil }
+    /// Something the rule must follow on the outlet, even with the rule off: an on-period, or a switch-off still to confirm.
+    private var isOpen: Bool { state.session != nil || state.manualSince != nil || state.pendingOff != nil }
 
     private func step() async {
         let chosen = environment.outletID()
@@ -204,7 +210,7 @@ final class HeaterAutomation: ObservableObject {
         }
         let isMoving = outletID != chosen
         // The rule off and nothing running: the next activation starts from a fresh reading.
-        if !isActive, !isOpen, !isMoving, state.expectedIsOn != nil { forgetObservations() }
+        if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
         // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
         guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
@@ -230,7 +236,6 @@ final class HeaterAutomation: ObservableObject {
                 outlet = await read(chosen, hub: hub)
             } else {
                 forgetObservations()
-                save()
             }
         }
         let wantedNow = isActive ? safetyScenes(for: outletID ?? "") : []
@@ -256,7 +261,9 @@ final class HeaterAutomation: ObservableObject {
             outletReadAt = environment.now()
             guard device.isReachable, let isOn = device.isOn else {
                 outletIsOn = nil
-                problem = "La presa del termoventilatore non risponde al DIRIGERA: la regola non può comandarla. Controlla che sia collegata alla corrente."
+                problem = outletID == environment.outletID()
+                    ? "La presa del termoventilatore non risponde al DIRIGERA: la regola non può comandarla. Controlla che sia collegata alla corrente."
+                    : "La presa scelta prima non risponde al DIRIGERA: la regola passa a quella nuova quando la vede spenta, o quando la togli dal DIRIGERA nell’app IKEA."
                 return nil
             }
             outletIsOn = isOn
@@ -292,12 +299,17 @@ final class HeaterAutomation: ObservableObject {
 
         switch decision.command {
         case .turnOn?:
+            // The reading behind it found the outlet off as expected: that holds even if this switch-on stops here.
+            var settled = before
+            settled.mismatchAt = nil
+            settled.pendingOff = nil
+            if settled != state { commit(settled) }
             // From here a stop switches the heater off and changes the state, so this switch-on stops or is undone.
             switchingOn = true
             defer { switchingOn = false }
-            // Never on unless both scenes are on the hub now, in a list taken after the last change Termometri made
-            // to them: they switch the heater off even when the Mac cannot.
-            guard now.timeIntervalSince(lastSceneWrite ?? .distantPast) >= 1 else { return }
+            // Never on unless both scenes are on the hub now, in a list it can be trusted for: they switch the heater
+            // off even when the Mac cannot.
+            guard now.timeIntervalSince(lastSceneWrite ?? .distantPast) >= Self.sceneSettle else { return }
             do {
                 let listed = try await hub.scenes()
                 guard !wanted.isEmpty, DirigeraSafetyScene.changes(current: listed, wanted: wanted, outlets: outlets).create.isEmpty else {
@@ -310,14 +322,14 @@ final class HeaterAutomation: ObservableObject {
             }
             // The meter's counter before the heater draws anything.
             let energy = await meterEnergy(hub: hub)
-            guard state == before else { return }
+            guard state == settled else { return }
             do {
                 try await hub.setOutlet(id: outletID, isOn: true)
             } catch {
                 report(error)
                 return
             }
-            guard state == before, let session = next.session, let sensorID = configuration.sensorID else {
+            guard state == settled, let session = next.session, let sensorID = configuration.sensorID else {
                 // A stop came while the command was on its way, and its switch-off may have reached the hub first.
                 try? await hub.setOutlet(id: outletID, isOn: false)
                 return
@@ -335,7 +347,6 @@ final class HeaterAutomation: ObservableObject {
             do {
                 try await hub.setOutlet(id: outletID, isOn: false)
             } catch {
-                if error as? DirigeraError == .deviceNotFound { noteMissing() }
                 report(error)
                 return
             }
@@ -368,11 +379,12 @@ final class HeaterAutomation: ObservableObject {
     }
 
     /// Makes the hub hold the wanted safety scenes, creating before deleting. Deleting waits until the heater is known
-    /// to be off, and until then the check stays due. The hub's list shows a change only a moment later, so a check
-    /// never follows its own changes: the next one comes a minute later at the earliest.
+    /// to be off, and until then the check stays due. A check never reads a list taken within `sceneSettle` of
+    /// Termometri's last change: it waits for a later step.
     private func keepScenes(hub: any DirigeraHubAPI, wanted: [DirigeraSafetyScene], deleting: Bool) async {
         let now = environment.now()
         if let check = sceneCheck, check.wanted == wanted, now.timeIntervalSince(check.at) < Self.sceneCheckInterval { return }
+        if let last = lastSceneWrite, now.timeIntervalSince(last) < Self.sceneSettle { return }
         do {
             let listed = try await hub.scenes()
             let changes = DirigeraSafetyScene.changes(current: listed, wanted: wanted, outlets: outlets)
@@ -459,9 +471,10 @@ final class HeaterAutomation: ObservableObject {
 
     // MARK: Helpers
 
-    /// Closes what is running without a command, when the outlet can no longer be reached through this hub.
+    /// Closes what is running without a command, when the outlet can no longer be reached through this hub, and
+    /// forgets what was observed on it. The changed state also stops a switch-on on its way.
     private func endLocally(_ reason: HeaterOffReason) {
-        guard let start = state.session?.startedAt ?? state.manualSince else { return }
+        let start = state.session?.startedAt ?? state.manualSince
         let now = environment.now()
         var next = state
         next.session = nil
@@ -469,7 +482,8 @@ final class HeaterAutomation: ObservableObject {
         next.expectedIsOn = nil
         next.mismatchAt = nil
         next.pendingOff = nil
-        commit(next)
+        if next != state { commit(next) }
+        guard let start else { return }
         let reading = configuration.sensorID.flatMap(environment.reading)
         let conditions = HeaterSessionRecord.Conditions(energy: nil, indoor: reading?.temperature,
                                                         outdoor: environment.outdoorTemperature())

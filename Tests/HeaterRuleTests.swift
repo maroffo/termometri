@@ -273,6 +273,7 @@ struct HeaterRuleTests {
         _ = decide(enabled(), &state, cold(at: wednesday(10, 1), temperature: 21, outlet: true))
         try check(state.manualSince == wednesday(10) && state.pausedUntil == wednesday(12, 1),
                   "on by hand since the first reading: \(state)")
+        try check(state.sceneBAfter == 3900, "a manual on-period remembers scene B too: \(state)")
         var bySceneB = state
         let decision = decide(enabled(), &bySceneB, cold(at: wednesday(11, 4), temperature: 21, outlet: false))
         try check(decision == HeaterDecision(endedSession: .failsafe), "scene B ends a manual on-period: \(decision)")
@@ -413,9 +414,12 @@ struct HeaterRuleTests {
         state.expectedIsOn = false
         state.pendingOff = .sleep
         state.lastCommandAt = wednesday(9)
+        state.mismatchAt = wednesday(9, 29)
         let decision = decide(enabled(), &state, cold(at: wednesday(9, 30), outlet: true))
         try check(decision == HeaterDecision(command: .turnOff(.sleep)), "off again: \(decision)")
         try check(state.pendingOff == nil && state.manualSince == nil && state.pausedUntil == nil, "not by hand: \(state)")
+        try check(state.lastCommandAt == wednesday(9, 30) && state.lastSwitchAt == wednesday(9, 30) && state.mismatchAt == nil,
+                  "a new command, nothing pending: \(state)")
         // Found off: the switch-off held.
         var held = HeaterRuleState()
         held.expectedIsOn = false
