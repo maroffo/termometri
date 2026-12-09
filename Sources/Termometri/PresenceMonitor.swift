@@ -23,8 +23,7 @@ final class PresenceMonitor: ObservableObject {
     }
 
     nonisolated static let preferenceKey = "presence.v1"
-    static let thresholdRange = -100 ... -30
-    static let delayMinutes = 1 ... 60
+    static let delayMinutes = Int(PresenceConfiguration.delayRange.lowerBound / 60) ... Int(PresenceConfiguration.delayRange.upperBound / 60)
 
     @Published private(set) var configuration: PresenceConfiguration
     @Published private(set) var state = PresenceState(isPresent: false, since: nil)
@@ -37,7 +36,7 @@ final class PresenceMonitor: ObservableObject {
     /// Created on first need: without a chosen device and with the list closed, no second Bluetooth listener exists.
     private lazy var scanner: any PresenceScanner = makeScanner(self)
     private var tracker = PresenceTracker()
-    /// Names heard so far; only named devices (those of the user's Apple account) can be chosen.
+    /// Names macOS gave the devices heard so far; only named devices can be chosen.
     private var names: [UUID: String] = [:]
     private var isListing = false
     private var isScanning = false
@@ -82,19 +81,25 @@ final class PresenceMonitor: ObservableObject {
         settingsChanged()
     }
 
+    /// Kept inside `PresenceConfiguration.thresholdRange`.
     func setThreshold(_ dBm: Int) {
-        configuration.threshold = min(max(dBm, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
+        configuration.threshold = dBm
         settingsChanged()
     }
 
+    /// Kept inside `PresenceConfiguration.delayRange`.
     func setAbsenceDelay(minutes: Int) {
-        let clamped = min(max(minutes, Self.delayMinutes.lowerBound), Self.delayMinutes.upperBound)
-        configuration.absenceDelay = TimeInterval(clamped * 60)
+        configuration.absenceDelay = TimeInterval(minutes * 60)
         settingsChanged()
     }
 
-    /// One advertisement. Called for every packet, so it only stores: `tick` publishes.
+    /// The timer that evaluates presence runs while listening.
+    var isTicking: Bool { timer != nil }
+
+    /// One advertisement. Called for every packet, so it only stores, and only what is needed: every device while
+    /// the choice is on screen, otherwise the chosen ones. `tick` publishes.
     func record(id: UUID, name: String?, rssi: Int) {
+        guard isListing || configuration.devices.contains(where: { $0.id == id }) else { return }
         if let name, !name.isEmpty { names[id] = name }
         tracker.record(id, rssi: rssi, at: now())
     }
@@ -103,10 +108,11 @@ final class PresenceMonitor: ObservableObject {
         bluetoothMessage = message
     }
 
-    /// Evaluates presence and refreshes the list; runs every two seconds while listening.
+    /// Evaluates presence and refreshes the list; runs every two seconds while listening. Publishes only changes.
     func tick() {
         let date = now()
-        state = tracker.update(configuration, now: date)
+        let updated = tracker.update(configuration, now: date)
+        if updated != state { state = updated }
         let chosen = Set(configuration.devices.map(\.id))
         var listed = names.compactMap { id, name -> NearbyDevice? in
             let signal = tracker.averageSignal(of: id, now: date)
@@ -116,10 +122,13 @@ final class PresenceMonitor: ObservableObject {
         for device in configuration.devices where names[device.id] == nil {
             listed.append(NearbyDevice(id: device.id, name: device.name, signal: nil, isChosen: true))
         }
-        nearby = listed.sorted { first, second in
-            if first.signal != second.signal { return (first.signal ?? Int.min) > (second.signal ?? Int.min) }
-            return first.name < second.name
+        // A stable order, chosen first and then by name: rows must not move under the pointer as signals change.
+        let sorted = listed.sorted { first, second in
+            if first.isChosen != second.isChosen { return first.isChosen }
+            if first.name != second.name { return first.name < second.name }
+            return first.id.uuidString < second.id.uuidString
         }
+        if sorted != nearby { nearby = sorted }
     }
 
     private func settingsChanged() {
@@ -185,7 +194,7 @@ final class BluetoothPresenceScanner: NSObject, PresenceScanner, @preconcurrency
         case .unauthorized:
             monitor?.bluetoothChanged("Consenti il Bluetooth a Termometri in Impostazioni di Sistema > Privacy e sicurezza > Bluetooth.")
         case .unsupported:
-            monitor?.bluetoothChanged("Bluetooth non disponibile in questa sessione.")
+            monitor?.bluetoothChanged("Bluetooth non disponibile su questo Mac o in questa sessione (per esempio da Condivisione schermo): la presenza non può essere rilevata.")
         default:
             break
         }
@@ -195,8 +204,8 @@ final class BluetoothPresenceScanner: NSObject, PresenceScanner, @preconcurrency
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, data.count >= 2,
               data[data.startIndex] == 0x4C, data[data.startIndex + 1] == 0x00 else { return }
-        let name = peripheral.name ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        monitor?.record(id: peripheral.identifier, name: name, rssi: RSSI.intValue)
+        // Only the name macOS knows for the device: a name in the advertisement can be anything.
+        monitor?.record(id: peripheral.identifier, name: peripheral.name, rssi: RSSI.intValue)
     }
 
     private func scan(_ central: CBCentralManager) {

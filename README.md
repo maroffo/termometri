@@ -231,17 +231,29 @@ token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli acc
 dell’hub.
 
 Nella stessa sezione, **Presenza** permette di scegliere il tuo iPhone o Apple Watch.
-Termometri ascolta il loro segnale Bluetooth senza collegarsi; compaiono solo i
-dispositivi del tuo account Apple, con il nome. Sei considerato vicino al Mac quando
-il segnale medio dell’ultimo minuto di almeno un dispositivo scelto raggiunge la
-soglia (predefinita -62 dBm), e non più vicino dopo un ritardo senza dispositivi
-vicini (predefinito 10 minuti). Per scegliere la soglia guarda il segnale mostrato
-mentre sei alla scrivania e poi dalla stanza accanto, e scegli un valore a metà. Un
-Apple Watch in carica sulla scrivania conta come presenza. Dopo un aggiornamento di
-macOS l’identificativo di un dispositivo può cambiare: la sezione lo segnala e
-**Riseleziona** usa quello nuovo. L’ascolto resta attivo finché c’è un dispositivo
-scelto o la sezione è aperta. Per ora la presenza viene solo mostrata: servirà alla
-regola del termoventilatore.
+Termometri ascolta il loro segnale Bluetooth senza collegarsi. Compaiono i dispositivi
+Apple vicini che macOS conosce per nome, di solito quelli del tuo account, in ordine di
+nome con quelli scelti in cima. Sei considerato vicino al Mac quando almeno un
+dispositivo scelto ha, nell’ultimo minuto, almeno cinque segnali con una media pari o
+superiore alla soglia (predefinita -62 dBm). I valori più vicini a 0 indicano un
+segnale più forte: alzando la soglia devi stare più vicino al Mac. Non sei più
+considerato vicino dopo un ritardo senza dispositivi scelti vicini (predefinito 10
+minuti); il ritardo parte quando la media scende sotto la soglia, quindi l’assenza
+arriva fino a un minuto più tardi.
+
+Per scegliere la soglia, lascia l’iPhone o l’Apple Watch sulla scrivania per un minuto
+e annota il segnale; poi lascialo un minuto nella stanza accanto, torna al Mac e leggi
+il valore. Scegli un numero a metà fra i due.
+
+Un Apple Watch in carica vicino al Mac conta come presenza. Un dispositivo che ripete
+segnali Bluetooth registrati dal tuo iPhone potrebbe farti risultare vicino: per
+questo la regola del termoventilatore avrà comunque una durata massima. Dopo un
+aggiornamento di macOS l’identificativo di un dispositivo può cambiare: se uno scelto
+non si sente più e c’è un dispositivo con lo stesso nome, **Riseleziona** usa quello
+nuovo. L’ascolto resta attivo finché c’è un dispositivo scelto, anche a finestra
+chiusa, oppure mentre è aperto il dettaglio di un termometro interno; a finestra chiusa
+tiene solo i segnali dei dispositivi scelti. Per ora la presenza viene solo mostrata:
+servirà alla regola del termoventilatore.
 
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.
