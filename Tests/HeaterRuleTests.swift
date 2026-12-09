@@ -420,6 +420,16 @@ struct HeaterRuleTests {
         try check(state.pendingOff == nil && state.manualSince == nil && state.pausedUntil == nil, "not by hand: \(state)")
         try check(state.lastCommandAt == wednesday(9, 30) && state.lastSwitchAt == wednesday(9, 30) && state.mismatchAt == nil,
                   "a new command, nothing pending: \(state)")
+        // Later than scene B's delay after the stop (60 + 5 minutes, less the margin): found on, it is by hand.
+        for (minute, offAgain) in [(6, true), (7, false)] {
+            var late = HeaterRuleState()
+            late.expectedIsOn = false
+            late.pendingOff = .sleep
+            late.lastCommandAt = wednesday(9)
+            let found = decide(enabled(), &late, cold(at: wednesday(10, minute), outlet: true))
+            try check((found == HeaterDecision(command: .turnOff(.sleep))) == offAgain && (late.mismatchAt != nil) == !offAgain,
+                      "found on at 10:0\(minute): \(found) \(late)")
+        }
         // Found off: the switch-off held.
         var held = HeaterRuleState()
         held.expectedIsOn = false

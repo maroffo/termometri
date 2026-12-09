@@ -216,13 +216,14 @@ public enum HeaterPolicy {
             }
             let onSince = state.session?.startedAt ?? state.manualSince
             if outlet.isOn == expected {
-                state.mismatchAt = nil
-                // A switch-off sent before a stop either held (off as expected) or never arrived (still on as expected).
-                state.pendingOff = nil
+                agree(&state)
             } else if let command = state.lastCommandAt, outlet.at.timeIntervalSince(command) < Rule.commandGrace {
                 // The hub may still report the state from before our command.
-            } else if outlet.isOn, onSince == nil, let reason = state.pendingOff {
-                // Our switch-off before a stop did not hold, or a switch-on landed after it: off again.
+            } else if outlet.isOn, onSince == nil, let reason = state.pendingOff,
+                      outlet.at.timeIntervalSince(state.lastCommandAt ?? .distantPast)
+                        < configuration.maxOnDuration + Rule.sceneExtra + Rule.safetyMargin {
+                // Our switch-off before a stop did not hold, or a switch-on landed after it: off again. Later than
+                // scene B's delay after the stop, the hub would have switched that one off: found on, it is by hand.
                 state.pendingOff = nil
                 state.lastCommandAt = now
                 state.lastSwitchAt = now
@@ -311,6 +312,14 @@ public enum HeaterPolicy {
         state.mismatchAt = nil
         decision.command = .turnOn
         return decision
+    }
+
+    /// What a reading that agrees with the expected outlet state settles: no disagreeing reading is pending, and a
+    /// switch-off sent before a stop either held (off as expected) or never arrived (still on as expected). It holds
+    /// even when the switch-on the same reading leads to does not go out.
+    public static func agree(_ state: inout HeaterRuleState) {
+        state.mismatchAt = nil
+        state.pendingOff = nil
     }
 
     /// The hub's scenes switch the outlet off five minutes after the maximum duration (B) and every day at the end of

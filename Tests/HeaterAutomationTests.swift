@@ -235,7 +235,9 @@ struct HeaterAutomationTests {
             try await pendingOffIsFollowed()
             try await forgetDuringSwitchOn()
             try await sceneListSettles()
-            print("30 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await scenesWhileOpen()
+            try await settledSwitchOn()
+            print("32 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -1155,8 +1157,8 @@ struct HeaterAutomationTests {
             rig4.advance(60)
             await automation4.tick()
         }
-        try check(automation4.state.session == nil && rig4.recorded.first?.outletID == "plug_1" && rig4.recorded.first?.endedAt != nil,
-                  "plug_1's session closed: \(rig4.recorded)")
+        try check(automation4.state.session == nil && rig4.recorded.first?.outletID == "plug_1"
+                  && rig4.recorded.first?.endReason == .disabled, "plug_1's session closed: \(rig4.recorded)")
         // The outlet changed with the rule off, then the rule enabled: the new outlet is switched on.
         let rig5 = try Rig()
         defer { rig5.cleanUp() }
@@ -1170,14 +1172,36 @@ struct HeaterAutomationTests {
         }
         try check(rig5.hub.isOn("plug_2") && !rig5.hub.isOn("plug_1"), "on on the new outlet: \(rig5.hub.log)")
         // Two answers that the outlet is missing, with a good reading in between, are not two in a row.
-        let (rig6, automation6) = try await switchedOnRig()
-        defer { rig6.cleanUp() }
-        for error in [DirigeraError.deviceNotFound, nil, .deviceNotFound] {
-            rig6.hub.failDevice(error)
-            rig6.advance(60)
-            await automation6.tick()
+        for between in ["read", "timeout", "unreachable"] {
+            let (rig6, automation6) = try await switchedOnRig()
+            defer { rig6.cleanUp() }
+            for step in ["missing", between, "missing"] {
+                rig6.hub.failDevice(step == "missing" ? .deviceNotFound : step == "timeout" ? .unreachable : nil)
+                rig6.hub.setReachable(step != "unreachable")
+                rig6.advance(60)
+                await automation6.tick()
+            }
+            try check(automation6.state.session != nil, "\(between) in between: not two in a row: \(rig6.recorded)")
         }
-        try check(automation6.state.session != nil, "not two in a row: \(rig6.recorded)")
+        // Disabled and moved in one go, the old outlet not answering, then chosen again and enabled with the heater on:
+        // a fresh reading, not a sighting by hand.
+        let (rig7, automation7) = try enabledRig()
+        defer { rig7.cleanUp() }
+        rig7.temperature = 21
+        await automation7.tick()
+        automation7.setRule(on: rig7.sensor, false)
+        rig7.outletID = "plug_2"
+        rig7.hub.setReachable(false)
+        rig7.advance(60)
+        await automation7.tick()
+        rig7.hub.setReachable(true)
+        rig7.hub.outletIsOn = true
+        rig7.outletID = "plug_1"
+        automation7.setRule(on: rig7.sensor, true)
+        rig7.advance(60)
+        await automation7.tick()
+        try check(automation7.state.mismatchAt == nil && automation7.state.expectedIsOn == true,
+                  "a fresh reading after moving back: \(automation7.state)")
     }
 
     /// The old outlet not answering when another is chosen: the rule stays on it and says which outlet is meant; it
@@ -1186,6 +1210,7 @@ struct HeaterAutomationTests {
     static func oldOutletNotAnswering() async throws {
         let (rig, automation) = try enabledRig()
         defer { rig.cleanUp() }
+        try check(!automation.followsAnother(than: "plug_1"), "no outlet followed yet: no caption")
         await automation.tick()
         rig.hub.setReachable(false)
         rig.outletID = "plug_2"
@@ -1195,19 +1220,33 @@ struct HeaterAutomationTests {
         }
         try check(automation.outletID == "plug_1" && !rig.hub.log.contains("device plug_2"), "stays on plug_1: \(rig.hub.log)")
         try check(automation.problem?.contains("scelta prima") == true, "the old outlet is meant: \(automation.problem ?? "-")")
+        // The panel: a caption for the old outlet, and the rule's reading never shown as the chosen outlet's.
+        try check(automation.followsAnother(than: "plug_2") && !automation.followsAnother(than: "plug_1"), "follows plug_1")
+        try check(automation.reading(of: "plug_2", newerThan: nil) == nil && automation.reading(of: "plug_1", newerThan: nil) == rig.now
+                  && automation.reading(of: "plug_1", newerThan: rig.now) == nil, "the reading is plug_1's, made now")
         rig.hub.failDevice(.deviceNotFound)
         rig.advance(60)
         await automation.tick()
-        try check(automation.outletID == "plug_1", "one answer: still plug_1")
+        try check(automation.outletID == "plug_1" && automation.problem?.contains("scelta prima") == true,
+                  "one answer: still plug_1, the old outlet meant: \(automation.problem ?? "-")")
         rig.advance(60)
         await automation.tick()
-        try check(automation.outletID == "plug_2", "moved at the second answer")
+        try check(automation.outletID == "plug_2", "moved at the second answer: \(rig.hub.log)")
         rig.hub.failDevice(nil)
         for _ in 0..<2 {
             rig.advance(60)
             await automation.tick()
         }
         try check(rig.hub.isOn("plug_2") && automation.state.session != nil, "the new outlet switched on: \(rig.hub.log)")
+        try check(!automation.followsAnother(than: "plug_2") && automation.reading(of: "plug_2", newerThan: nil) == rig.now,
+                  "the panel shows plug_2's reading")
+        // Nessuna chosen with the outlet not answering: the text does not speak of a new outlet.
+        rig.hub.setReachable(false, id: "plug_2")
+        rig.outletID = nil
+        rig.advance(60)
+        await automation.tick()
+        try check(automation.problem?.contains("la lascia") == true && automation.problem?.contains("nuova") == false,
+                  "Nessuna: \(automation.problem ?? "-")")
     }
 
     /// A switch-off before a stop, still to confirm: the next reading that finds the heater off settles it even when
@@ -1277,13 +1316,20 @@ struct HeaterAutomationTests {
             await automation.tick()
             if slowScenes { rig.hub.delayScenes(seconds: 0.4) } else { rig.hub.delaySwitch(seconds: 0.4, isOn: true) }
             rig.advance(60)
+            rig.hub.clearLog()
             let pending = Task { await automation.tick() }
             try await Task.sleep(nanoseconds: 150_000_000)
+            let inFlight = slowScenes ? rig.hub.log.last == "scenes" : rig.hub.log.last == "switch on"
+            try check(inFlight, "slow \(slowScenes ? "scenes" : "switch-on"): on its way at the forget: \(rig.hub.log)")
             rig.hubAvailable = false
             automation.forgetHub()
             await pending.value
             try check(!rig.hub.outletIsOn && automation.state.session == nil && rig.recorded.isEmpty,
                       "slow \(slowScenes ? "scenes" : "switch-on"): nothing left on: \(rig.hub.log)")
+            let log = rig.hub.log
+            try check(slowScenes ? !log.contains("switch on")
+                      : (log.firstIndex(of: "landed on") ?? .max) < (log.firstIndex(of: "landed off") ?? -1),
+                      "slow \(slowScenes ? "scenes: never sent" : "switch-on: undone"): \(log)")
         }
     }
 
@@ -1308,5 +1354,99 @@ struct HeaterAutomationTests {
         rig.advance(40)
         await automation.tick()
         try check(rig.hub.outletIsOn, "on once the list can be trusted: \(rig.hub.log)")
+        // The switch-on: not 29 s after the writes, at 30 s.
+        let (rig2, automation2) = try enabledRig()
+        defer { rig2.cleanUp() }
+        await automation2.tick()
+        rig2.advance(29)
+        await automation2.tick()
+        try check(!rig2.hub.outletIsOn, "not on at 29 s: \(rig2.hub.log)")
+        rig2.advance(1)
+        await automation2.tick()
+        try check(rig2.hub.outletIsOn, "on at 30 s: \(rig2.hub.log)")
+        // The check itself: no list 10 s after the writes, a list at 30 s.
+        for (seconds, lists) in [(10.0, false), (30.0, true)] {
+            let (rig3, automation3) = try enabledRig()
+            defer { rig3.cleanUp() }
+            rig3.temperature = 21
+            await automation3.tick()
+            rig3.advance(seconds)
+            automation3.setMaxOnMinutes(70)
+            rig3.hub.clearLog()
+            await automation3.tick()
+            try check(rig3.hub.log.contains("scenes") == lists, "\(Int(seconds)) s after the writes: \(rig3.hub.log)")
+        }
+    }
+
+    /// Scenes stay while something runs on the outlet and leave once it is known off and nothing runs.
+    @MainActor
+    static func scenesWhileOpen() async throws {
+        // Disabled with the heater off, never switched on: the scenes leave the hub.
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        rig.temperature = 21
+        await automation.tick()
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.count == 2, "scenes made: \(rig.hub.log)")
+        automation.setRule(on: rig.sensor, false)
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.isEmpty, "disabled while off: scenes deleted: \(rig.hub.log)")
+        try check(automation.reading(of: "plug_1", newerThan: nil) == nil, "no rule reading shown once it stops reading")
+        // A session, the maximum changed, one reading that finds the outlet off: the old scene B stays.
+        let (rig2, automation2) = try await switchedOnRig()
+        defer { rig2.cleanUp() }
+        rig2.advance(4 * 60)
+        automation2.setMaxOnMinutes(70)
+        rig2.hub.outletIsOn = false
+        await automation2.tick()
+        try check(automation2.state.session != nil, "session still open: \(automation2.state)")
+        try check(rig2.hub.scenesOnHub.contains { $0.safety == .maxDuration(outletID: "plug_1", seconds: 3900) },
+                  "old scene B kept while the session is open: \(rig2.hub.log)")
+    }
+
+    /// A switch-on that starts from a reading settling something (a switch-off to confirm, one disagreeing reading):
+    /// it goes out when the scenes are there, and what the reading settled holds when it stops.
+    @MainActor
+    static func settledSwitchOn() async throws {
+        // A switch-off still to confirm, then the outlet read off with the scenes in place: on in that minute, not undone.
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        await automation.tick()
+        rig.hub.delayScenes(seconds: 0.5)
+        rig.advance(60)
+        let pending = Task { await automation.tick() }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        automation.switchOffBeforeStopping(.sleep, limit: 2)
+        await pending.value
+        rig.hub.delayScenes(seconds: 0)
+        try check(automation.state.pendingOff == .sleep, "a switch-off to confirm: \(automation.state)")
+        rig.advance(11 * 60)
+        rig.hub.clearLog()
+        await automation.tick()
+        try check(rig.hub.outletIsOn && !rig.hub.log.contains("switch off") && automation.state.session != nil,
+                  "on at once, never undone: \(rig.hub.log)")
+        // A switch-on by hand seen once, the outlet off again, a switch-on stopped by a missing scene: the next reading
+        // that finds it on is a first sighting, not a confirmed change by hand.
+        let (rig2, automation2) = try enabledRig()
+        defer { rig2.cleanUp() }
+        rig2.temperature = 21
+        await automation2.tick()
+        rig2.hub.outletIsOn = true
+        rig2.advance(60)
+        await automation2.tick()
+        try check(automation2.state.mismatchAt != nil, "one sighting: \(automation2.state)")
+        rig2.hub.outletIsOn = false
+        rig2.hub.remove(scene: "s1")
+        rig2.temperature = 17
+        rig2.advance(60)
+        await automation2.tick()
+        try check(!rig2.hub.outletIsOn, "stopped by the missing scene: \(rig2.hub.log)")
+        rig2.hub.outletIsOn = true
+        rig2.advance(60)
+        await automation2.tick()
+        try check(automation2.state.manualSince == nil && automation2.state.pausedUntil == nil,
+                  "one reading is not two: \(automation2.state)")
     }
 }

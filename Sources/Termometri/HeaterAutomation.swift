@@ -209,7 +209,8 @@ final class HeaterAutomation: ObservableObject {
             configuration.isEnabled && configuration.sensorID != nil && outletID != nil && outletID == chosen
         }
         let isMoving = outletID != chosen
-        // The rule off and nothing running: the next activation starts from a fresh reading.
+        // The rule off for this outlet, also while moving to another one, and nothing running: the next activation
+        // starts from a fresh reading.
         if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
         // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
@@ -256,29 +257,34 @@ final class HeaterAutomation: ObservableObject {
     }
 
     private func read(_ outletID: String, hub: any DirigeraHubAPI) async -> HeaterOutletReading? {
+        let isLeaving = outletID != environment.outletID()
         do {
             let device = try await hub.device(id: outletID)
             outletReadAt = environment.now()
+            missingReads = 0
             guard device.isReachable, let isOn = device.isOn else {
                 outletIsOn = nil
-                problem = outletID == environment.outletID()
-                    ? "La presa del termoventilatore non risponde al DIRIGERA: la regola non può comandarla. Controlla che sia collegata alla corrente."
-                    : "La presa scelta prima non risponde al DIRIGERA: la regola passa a quella nuova quando la vede spenta, o quando la togli dal DIRIGERA nell’app IKEA."
+                problem = isLeaving
+                    ? "La presa scelta prima non risponde al DIRIGERA: la regola la lascia quando la vede spenta, o quando la togli dal DIRIGERA nell’app IKEA."
+                    : "La presa del termoventilatore non risponde al DIRIGERA: la regola non può comandarla. Controlla che sia collegata alla corrente."
                 return nil
             }
             outletIsOn = isOn
-            missingReads = 0
             return HeaterOutletReading(isOn: isOn, at: environment.now())
         } catch {
             outletIsOn = nil
-            if error as? DirigeraError == .deviceNotFound { noteMissing() }
+            let isMissing = error as? DirigeraError == .deviceNotFound
+            if isMissing { noteMissing() } else { missingReads = 0 }
             report(error)
+            if isMissing, isLeaving {
+                problem = "La presa scelta prima non risulta più sul DIRIGERA: la regola la lascia se lo conferma anche la lettura successiva."
+            }
             return nil
         }
     }
 
-    /// The hub says the outlet is not there. Twice in a row, what runs on it is closed: the hub can neither switch
-    /// it nor run its scenes any more.
+    /// The hub says the outlet is not there. Two readings in a row, with nothing else in between, and what runs on it
+    /// is closed: the hub can neither switch it nor run its scenes any more.
     private func noteMissing() {
         missingReads += 1
         if missingReads >= 2 { endLocally(.outletRemoved) }
@@ -301,8 +307,7 @@ final class HeaterAutomation: ObservableObject {
         case .turnOn?:
             // The reading behind it found the outlet off as expected: that holds even if this switch-on stops here.
             var settled = before
-            settled.mismatchAt = nil
-            settled.pendingOff = nil
+            HeaterPolicy.agree(&settled)
             if settled != state { commit(settled) }
             // From here a stop switches the heater off and changes the state, so this switch-on stops or is undone.
             switchingOn = true
@@ -495,6 +500,18 @@ final class HeaterAutomation: ObservableObject {
         lastAction = reason == .outletRemoved
             ? "Accensione chiusa alle \(clock(now)): la presa non è più sul DIRIGERA, che non può più spegnerla. Se è accesa, spegnila a mano."
             : "Accensione chiusa alle \(clock(now)) senza comandare la presa: \(Self.describe(reason))."
+    }
+
+    /// The rule's own reading of `outlet`, while it reads it every minute and when it is newer than `date`.
+    func reading(of outlet: String?, newerThan date: Date?) -> Date? {
+        guard configuration.isEnabled || isOpen, outlet == outletID, let readAt = outletReadAt,
+              readAt > (date ?? .distantPast) else { return nil }
+        return readAt
+    }
+
+    /// Whether the rule still follows an outlet other than `outlet`: it leaves it once it is seen off or leaves the hub.
+    func followsAnother(than outlet: String?) -> Bool {
+        outletID != nil && outletID != outlet
     }
 
     private func forgetObservations() {

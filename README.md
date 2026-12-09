@@ -300,28 +300,31 @@ scene. L’ora delle scene è quella del DIRIGERA, che deve avere lo stesso fuso
 Quando il Mac va in stop o si spegne, e quando Termometri si chiude, un’accensione
 della regola, anche appena comandata, viene spenta, aspettando l’hub al massimo 2
 secondi. Se l’hub risponde più tardi, lo spegnimento viene riconosciuto alla lettura
-successiva come quello dello stop; se non è arrivato, o se l’accensione è arrivata dopo,
-la presa trovata accesa viene spenta di nuovo, anche se nel frattempo hai disattivato la
-regola, e intanto la spegne comunque la scena di sicurezza. Finché quello spegnimento non
-è confermato da una lettura, un’accensione a mano fatta subito dopo il risveglio viene
-presa per quella della regola, che può spegnerla. Se Termometri si chiude senza riuscire
-a spegnerla (hub lento, chiusura imprevista), al riavvio un’accensione della regola
-prosegue da dove era rimasta. Con il termoventilatore acceso la presa scelta non si
-cambia; se cambi presa, la regola passa alla nuova solo dopo aver visto spenta la
-vecchia. Se la vecchia non risponde, per esempio perché è staccata dalla corrente, la
-regola resta su quella finché non la togli dal DIRIGERA nell’app IKEA. Se il DIRIGERA
-risponde a due letture di fila, a un minuto l’una dall’altra, che la presa non c’è più,
-l’accensione in corso viene chiusa senza comandarla: il DIRIGERA non può più spegnerla,
-quindi se è accesa spegnila a mano. Se dimentichi il DIRIGERA, l’accensione in corso
-viene chiusa allo stesso modo, e una appena comandata viene fermata o annullata; se la
-presa è accesa, la spegne la scena di sicurezza. Le scene restano sull’hub: cancellale
-dall’app IKEA.
+successiva come quello dello stop. Se non è arrivato e il termoventilatore è ancora acceso,
+l’accensione della regola prosegue come prima dello stop. Se invece un’accensione appena
+comandata è arrivata dopo lo spegnimento, la presa trovata accesa viene spenta di nuovo,
+anche se nel frattempo hai disattivato la regola, e intanto la spegne comunque la scena
+di sicurezza. Finché una lettura non conferma lo spegnimento dello stop, un’accensione a
+mano può quindi essere presa per quella della regola: con l’accensione della regola
+ancora aperta prosegue come quella, fino alla sua durata massima; altrimenti viene spenta
+se arriva entro la durata massima più 5 minuti dallo stop, e dopo conta come accensione
+a mano. Se Termometri si chiude senza riuscire a spegnerla (hub lento, chiusura
+imprevista), al riavvio un’accensione della regola prosegue da dove era rimasta. Con il
+termoventilatore acceso la presa scelta non si cambia; se cambi presa, la regola passa
+alla nuova solo dopo aver visto spenta la vecchia. Se la vecchia non risponde, per
+esempio perché è staccata dalla corrente, la regola resta su quella finché non la togli
+dal DIRIGERA nell’app IKEA. Se il DIRIGERA risponde a due letture consecutive che la
+presa non c’è più, l’accensione in corso viene chiusa senza comandarla: il DIRIGERA non
+può più spegnerla, quindi se è accesa spegnila a mano. Se dimentichi il DIRIGERA,
+l’accensione in corso viene chiusa allo stesso modo, e una appena comandata viene fermata
+o annullata; se la presa è accesa, la spegne la scena di sicurezza. Le scene restano
+sull’hub: cancellale dall’app IKEA.
 
 Se accendi o spegni la presa a mano, dall’app IKEA o dal pulsante, Termometri se ne
 accorge da due letture e mette la regola in pausa per 2 ore, al massimo fino alla fine
 della fascia. La regola non spegne un’accensione fatta a mano, salvo il caso dello stop
-appena descritto, ma la scena di sicurezza sì, dopo la durata massima più 5 minuti: quello spegnimento non conta come
-intervento a mano e non rimette in pausa la regola. Il pannello del menu mostra una riga
+appena descritto, ma la scena di sicurezza sì, dopo la durata massima più 5 minuti:
+quello spegnimento non conta come intervento a mano e non rimette in pausa la regola. Il pannello del menu mostra una riga
 quando il termoventilatore è acceso, dalla regola o a mano, con l’eventuale problema, e
 quando la regola non riesce a funzionare, per esempio senza DIRIGERA, senza scene di sicurezza o con la
 presa che non risponde.

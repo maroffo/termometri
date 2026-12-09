@@ -72,7 +72,7 @@ struct HeaterAutomationView: View {
         if heaterMayBeOn {
             Text("Con il termoventilatore acceso la presa non si cambia.")
                 .font(.caption).foregroundStyle(.secondary)
-        } else if heater.outletID != nil, heater.outletID != connection.configuration.outletID {
+        } else if heater.followsAnother(than: connection.configuration.outletID) {
             Text("La regola segue ancora la presa scelta prima, finché non la vede spenta o non la togli dal DIRIGERA nell’app IKEA.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -145,12 +145,7 @@ struct HeaterAutomationView: View {
 
     /// The rule's own reading of the chosen outlet, while it reads every minute and when it is newer than the device list.
     private var ruleReadAt: Date? {
-        let isReading = heater.configuration.isEnabled || heater.state.session != nil || heater.state.manualSince != nil
-        guard isReading, heater.outletID == connection.configuration.outletID, let readAt = heater.outletReadAt,
-              readAt > (connection.devicesFetchedAt ?? .distantPast) else {
-            return nil
-        }
-        return readAt
+        heater.reading(of: connection.configuration.outletID, newerThan: connection.devicesFetchedAt)
     }
 
     private func status(of outlet: DirigeraDevice) -> String {
