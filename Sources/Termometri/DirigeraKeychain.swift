@@ -1,5 +1,5 @@
 // ABOUTME: Keeps the DIRIGERA token in the macOS Keychain together with the host and certificate it belongs to
-// ABOUTME: One item per Mac: service local.max.Termometri.dirigera, account "token"; the preferences hold only a copy for display
+// ABOUTME: One item per Mac: service local.max.Termometri.dirigera, account "token"; the preferences hold a copy for display and the outlet
 import Foundation
 import LocalAuthentication
 import Security
@@ -12,13 +12,13 @@ struct DirigeraSecret: Codable, Equatable {
     let certificateSHA256: String
 }
 
-protocol DirigeraTokenStoring {
+protocol DirigeraSecretStoring {
     func read() throws -> DirigeraSecret?
     func save(_ secret: DirigeraSecret) throws
     func delete() throws
 }
 
-enum DirigeraTokenError: Error, LocalizedError {
+enum DirigeraSecretError: Error, LocalizedError {
     case unavailable
     case saveFailed
     case missing
@@ -27,18 +27,18 @@ enum DirigeraTokenError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable:
-            return "Impossibile leggere il token del DIRIGERA dal Portachiavi. Consenti l’accesso a Termometri o premi Abbina di nuovo."
+            return "Impossibile leggere il token del DIRIGERA dal Portachiavi. Premi Dimentica il DIRIGERA e abbinalo di nuovo."
         case .saveFailed:
             return "Impossibile salvare il token del DIRIGERA nel Portachiavi. Consenti l’accesso a Termometri e ripeti l’abbinamento."
         case .missing:
-            return "Il token del DIRIGERA non è più nel Portachiavi. Premi Abbina di nuovo."
+            return "Il token del DIRIGERA non è più nel Portachiavi. Premi Dimentica il DIRIGERA e abbinalo di nuovo."
         case .deleteFailed:
             return "Impossibile cancellare il token del DIRIGERA dal Portachiavi. Riprova, oppure eliminalo da Accesso Portachiavi (servizio \(DirigeraKeychain.service))."
         }
     }
 }
 
-struct DirigeraKeychain: DirigeraTokenStoring {
+struct DirigeraKeychain: DirigeraSecretStoring {
     static let service = "local.max.Termometri.dirigera"
 
     private var query: [String: Any] {
@@ -59,26 +59,26 @@ struct DirigeraKeychain: DirigeraTokenStoring {
         if result == errSecItemNotFound { return nil }
         guard result == errSecSuccess, let data = item as? Data,
               let secret = try? JSONDecoder().decode(DirigeraSecret.self, from: data) else {
-            throw DirigeraTokenError.unavailable
+            throw DirigeraSecretError.unavailable
         }
         return secret
     }
 
     func save(_ secret: DirigeraSecret) throws {
-        guard let data = try? JSONEncoder().encode(secret) else { throw DirigeraTokenError.saveFailed }
+        guard let data = try? JSONEncoder().encode(secret) else { throw DirigeraSecretError.saveFailed }
         let values = [kSecValueData as String: data]
         let result = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if result == errSecItemNotFound {
             var item = query.merging(values) { _, new in new }
             item[kSecAttrLabel as String] = "Termometri · DIRIGERA"
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw DirigeraTokenError.saveFailed }
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw DirigeraSecretError.saveFailed }
         } else if result != errSecSuccess {
-            throw DirigeraTokenError.saveFailed
+            throw DirigeraSecretError.saveFailed
         }
     }
 
     func delete() throws {
         let result = SecItemDelete(query as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw DirigeraTokenError.deleteFailed }
+        guard result == errSecSuccess || result == errSecItemNotFound else { throw DirigeraSecretError.deleteFailed }
     }
 }

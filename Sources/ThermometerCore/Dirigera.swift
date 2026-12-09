@@ -20,9 +20,9 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
         case .invalidAddress:
             return "Indirizzo del DIRIGERA non valido. Usa il nome, per esempio gw2-….local, oppure l’indirizzo IPv4."
         case .unreachable:
-            return "DIRIGERA non raggiungibile. Controlla che sia acceso e sulla stessa rete del Mac, e che Termometri possa accedere alla rete locale (Impostazioni di Sistema › Privacy e sicurezza › Rete locale)."
+            return "DIRIGERA non raggiungibile. Controlla che sia acceso e sulla stessa rete del Mac; su macOS 15 e successivi, anche che Termometri possa accedere alla rete locale (Impostazioni di Sistema › Privacy e sicurezza › Rete locale)."
         case .certificateMismatch:
-            return "Il DIRIGERA ha presentato un certificato diverso da quello dell’abbinamento: potrebbe essere un altro dispositivo che si spaccia per l’hub. Se hai aggiornato o sostituito il DIRIGERA, premi Abbina di nuovo e confronta le impronte."
+            return "Il DIRIGERA ha presentato un certificato diverso da quello dell’abbinamento: potrebbe essere un altro dispositivo che si spaccia per l’hub. Se hai aggiornato il DIRIGERA, premi Abbina di nuovo e confronta le impronte; se l’hai sostituito, premi Dimentica il DIRIGERA e abbina quello nuovo."
         case .missingCertificate:
             return "Il DIRIGERA non ha presentato un certificato: abbinamento annullato. Riprova."
         case .unauthorized:
@@ -30,7 +30,7 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
         case .pairingTimeout:
             return "Il pulsante del DIRIGERA non è stato premuto in tempo. Riprova l’abbinamento."
         case .certificateChanged:
-            return "Il certificato del DIRIGERA è cambiato dall’ultimo abbinamento. Confronta le impronte: se non hai aggiornato o sostituito l’hub, annulla."
+            return "Il certificato del DIRIGERA è cambiato dall’ultimo abbinamento. Accettalo solo se hai appena aggiornato l’hub; altrimenti premi Non accettare."
         case .unexpectedResponse(let status):
             return "Risposta inattesa dal DIRIGERA (codice \(status)). Riprova; se l’errore resta, un aggiornamento dell’hub potrebbe aver cambiato l’API."
         case .malformedResponse:

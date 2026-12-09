@@ -197,14 +197,22 @@ openssl s_client -connect <indirizzo-del-DIRIGERA>:8443 </dev/null 2>/dev/null \
   | openssl x509 -outform DER | shasum -a 256 | cut -c1-64 | sed 's/.\{4\}/& /g'
 ```
 
-Se l’hub non riconosce più Termometri, la sezione lo segnala: premi **Abbina di
-nuovo** e il pulsante sotto il DIRIGERA. Il nuovo abbinamento usa l’indirizzo e
-l’impronta salvati: se l’hub presenta un certificato diverso, Termometri si ferma
-prima di chiedere il token e mostra le due impronte. Accetta il nuovo certificato
-solo se hai aggiornato o sostituito il DIRIGERA e l’impronta nuova coincide con
-quella calcolata dal Terminale; un certificato diverso senza un motivo può essere
-un altro dispositivo della rete che si spaccia per l’hub. La presa scelta resta;
-se l’hub abbinato non la elenca più, la sezione chiede di sceglierne un’altra.
+Il comando passa dalla stessa rete dell’app: conferma che entrambi vedono lo stesso
+certificato, ma non smaschera un dispositivo che nella rete si spaccia per l’hub.
+
+Se l’hub non riconosce più Termometri, o presenta un certificato diverso da quello
+abbinato, la sezione lo segnala: premi **Abbina di nuovo** e il pulsante sotto il
+DIRIGERA. Il nuovo abbinamento usa l’indirizzo e l’impronta conservati nel
+Portachiavi insieme al token. Se l’hub presenta un certificato diverso, Termometri
+si ferma prima di chiedere il token e mostra le due impronte, quella abbinata e
+quella presentata ora; finché non scegli, la sezione non rilegge l’hub. Accetta il
+nuovo certificato solo se hai appena aggiornato il DIRIGERA: un certificato diverso
+senza un motivo può essere un altro dispositivo della rete che si spaccia per l’hub,
+e il comando del Terminale non basta a escluderlo. La presa scelta resta; se l’hub
+abbinato non la elenca più, la sezione chiede di sceglierne un’altra.
+
+Se hai sostituito il DIRIGERA, o se il token non è più nel Portachiavi o non si
+riesce a leggere, premi **Dimentica il DIRIGERA** e abbina l’hub come la prima volta.
 
 **Dimentica il DIRIGERA** cancella dal Mac indirizzo, impronta, presa scelta e
 token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
@@ -222,8 +230,9 @@ Questi identificativi sono mantenuti per compatibilità con i dati già salvati.
 
 Per il DIRIGERA, il token di accesso è nel servizio Portachiavi
 `local.max.Termometri.dirigera`, insieme all’indirizzo e all’impronta del certificato
-a cui appartiene: Termometri si collega solo a quelli. Le preferenze, alla voce
-`dirigera.v1`, ne tengono una copia da mostrare e la presa scelta.
+a cui appartiene: Termometri usa il token solo con quelli, anche per un nuovo
+abbinamento. Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una
+copia di indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni lettura.
 
 Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
 
@@ -248,7 +257,7 @@ persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regol
 condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
+il Portachiavi, e per il DIRIGERA anche le preferenze, sono sostituiti in memoria. I test non inviano dati reali, non leggono
 né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
 

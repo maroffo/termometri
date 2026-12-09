@@ -84,8 +84,9 @@ struct HeaterAutomationView: View {
                 Button("Annulla") { connection.cancelPairing() }
             } else {
                 Button("Aggiorna") { connection.refresh() }
-                    .disabled(connection.isLoading)
+                    .disabled(connection.isLoading || connection.changedCertificate != nil)
                 Button("Abbina di nuovo") { connection.repair() }
+                    .disabled(connection.changedCertificate != nil)
             }
             Spacer()
             Button("Dimentica il DIRIGERA") { connection.forget() }
@@ -97,11 +98,11 @@ struct HeaterAutomationView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Il DIRIGERA presenta un certificato diverso", systemImage: "exclamationmark.shield")
                 .font(.callout.bold()).foregroundStyle(.orange)
-            Text("Abbinato: \(Self.grouped(connection.configuration.certificateSHA256 ?? ""))")
+            Text("Abbinato: \(Self.grouped(changed.paired))")
                 .font(.caption.monospaced()).textSelection(.enabled)
             Text("Presentato ora: \(Self.grouped(changed.fingerprint))")
                 .font(.caption.monospaced()).textSelection(.enabled)
-            Text("Accetta solo se hai aggiornato o sostituito il DIRIGERA e l’impronta nuova coincide con quella calcolata dal Terminale (vedi il README).")
+            Text("Accetta solo se hai appena aggiornato il DIRIGERA. Se non sai perché il certificato è cambiato, premi Non accettare: potrebbe essere un altro dispositivo della rete che si spaccia per l’hub.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Accetta il nuovo certificato e abbina") { connection.acceptChangedCertificate() }

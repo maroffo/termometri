@@ -6,9 +6,12 @@ import ThermometerCore
 
 @MainActor
 final class DirigeraConnection: ObservableObject {
-    /// A certificate that differs from the paired one, waiting for the user to accept or refuse it.
+    /// A certificate that differs from the expected one, waiting for the user to accept or refuse it.
     struct ChangedCertificate: Equatable {
         let host: String
+        /// The certificate in the Keychain item, which the hub was paired with.
+        let paired: String
+        /// The certificate the hub presents now.
         let fingerprint: String
     }
 
@@ -23,7 +26,7 @@ final class DirigeraConnection: ObservableObject {
     static let clientName = "Termometri"
     nonisolated static let preferenceKey = "dirigera.v1"
     private let defaults: UserDefaults
-    private let tokens: any DirigeraTokenStoring
+    private let secrets: any DirigeraSecretStoring
     private let makePairingAPI: (String) throws -> any DirigeraPairingAPI
     private let makeHubAPI: (_ host: String, _ pin: String, _ token: String) throws -> any DirigeraHubAPI
     private let pairingTimeout: TimeInterval
@@ -33,12 +36,12 @@ final class DirigeraConnection: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
-    init(defaults: UserDefaults = .standard, tokens: (any DirigeraTokenStoring)? = nil,
+    init(defaults: UserDefaults = .standard, secrets: (any DirigeraSecretStoring)? = nil,
          makePairingAPI: ((String) throws -> any DirigeraPairingAPI)? = nil,
          makeHubAPI: ((String, String, String) throws -> any DirigeraHubAPI)? = nil,
          pairingTimeout: TimeInterval = 120, pollInterval: TimeInterval = 2) {
         self.defaults = defaults
-        self.tokens = tokens ?? DirigeraKeychain()
+        self.secrets = secrets ?? DirigeraKeychain()
         self.makePairingAPI = makePairingAPI ?? { host in try DirigeraPairingClient(host: host) }
         self.makeHubAPI = makeHubAPI ?? { host, pin, token in
             try DirigeraHubClient(host: host, pinnedFingerprint: pin, token: token)
@@ -63,37 +66,41 @@ final class DirigeraConnection: ObservableObject {
 
     /// First pairing: the hub's certificate is trusted on first use.
     func pair(host: String) {
-        pair(host: host, expectedCertificate: nil)
+        pair(host: host, expectedCertificate: nil, pairedCertificate: nil)
     }
 
-    /// Pairs again with the hub the token belongs to, keeping the outlet. A certificate other than the paired one
-    /// stops before any token request and waits for the user's decision.
+    /// Pairs again with the hub of the Keychain item, keeping the outlet. A certificate other than the paired one
+    /// stops before any token request and waits for the user's decision. Without a readable item there is no
+    /// trusted certificate to compare with, so nothing starts: the message points to forgetting the hub.
     func repair() {
         let saved: DirigeraSecret?
         do {
-            saved = try tokens.read()
+            saved = try secrets.read()
         } catch {
             message = Self.describe(error)
             return
         }
-        guard let host = saved?.host ?? configuration.host,
-              let pin = saved?.certificateSHA256 ?? configuration.certificateSHA256 else { return }
-        pair(host: host, expectedCertificate: pin)
+        guard let saved else {
+            message = DirigeraSecretError.missing.errorDescription ?? ""
+            return
+        }
+        pair(host: saved.host, expectedCertificate: saved.certificateSHA256, pairedCertificate: saved.certificateSHA256)
     }
 
     /// The user compared the fingerprints and accepts the new certificate: pair with exactly that one.
     func acceptChangedCertificate() {
         guard let changed = changedCertificate else { return }
-        pair(host: changed.host, expectedCertificate: changed.fingerprint)
+        pair(host: changed.host, expectedCertificate: changed.fingerprint, pairedCertificate: changed.paired)
     }
 
     func refuseChangedCertificate() {
         guard changedCertificate != nil else { return }
         changedCertificate = nil
-        message = "Abbinamento annullato: il certificato attuale non è stato accettato."
+        message = "Abbinamento annullato: il nuovo certificato non è stato accettato. Termometri continua a usare solo quello abbinato."
     }
 
-    private func pair(host: String, expectedCertificate: String?) {
+    /// `pairedCertificate` is the one in the Keychain item, shown next to a changed certificate.
+    private func pair(host: String, expectedCertificate: String?, pairedCertificate: String?) {
         let api: any DirigeraPairingAPI
         let validHost: String
         do {
@@ -120,8 +127,9 @@ final class DirigeraConnection: ObservableObject {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.isPairing = false
                 self.task = nil
-                if case .certificateChanged(let fingerprint)? = error as? DirigeraError {
-                    self.changedCertificate = ChangedCertificate(host: validHost, fingerprint: fingerprint)
+                if case .certificateChanged(let fingerprint)? = error as? DirigeraError, let pairedCertificate {
+                    self.changedCertificate = ChangedCertificate(host: validHost, paired: pairedCertificate,
+                                                                 fingerprint: fingerprint)
                 }
                 self.message = Self.describe(error)
                 return
@@ -130,8 +138,8 @@ final class DirigeraConnection: ObservableObject {
             self.isPairing = false
             self.task = nil
             do {
-                try self.tokens.save(DirigeraSecret(token: credentials.token, host: validHost,
-                                                    certificateSHA256: credentials.certificateSHA256))
+                try self.secrets.save(DirigeraSecret(token: credentials.token, host: validHost,
+                                                     certificateSHA256: credentials.certificateSHA256))
             } catch {
                 self.message = Self.describe(error)
                 return
@@ -154,8 +162,9 @@ final class DirigeraConnection: ObservableObject {
         message = "Abbinamento annullato."
     }
 
+    /// Does nothing while a pairing runs or a changed certificate waits for the user's decision.
     func refresh() {
-        guard isPaired, !isPairing else { return }
+        guard isPaired, !isPairing, changedCertificate == nil else { return }
         let api: any DirigeraHubAPI
         let host: String
         if let hub, let current = configuration.host {
@@ -163,13 +172,19 @@ final class DirigeraConnection: ObservableObject {
             host = current
         } else {
             do {
-                guard let secret = try tokens.read() else {
-                    message = DirigeraTokenError.missing.errorDescription ?? ""
+                guard let secret = try secrets.read() else {
+                    message = DirigeraSecretError.missing.errorDescription ?? ""
                     return
                 }
                 // Host and certificate come from the Keychain item, never from the editable preferences.
                 api = try makeHubAPI(secret.host, secret.certificateSHA256, secret.token)
                 host = secret.host
+                // The copy in the preferences, shown in the panel, follows the item.
+                if configuration.host != secret.host || configuration.certificateSHA256 != secret.certificateSHA256 {
+                    configuration = DirigeraConfiguration(host: secret.host, certificateSHA256: secret.certificateSHA256,
+                                                          outletID: configuration.outletID)
+                    persist()
+                }
             } catch {
                 message = Self.describe(error)
                 return
@@ -210,7 +225,7 @@ final class DirigeraConnection: ObservableObject {
     func forget() {
         stopTask()
         do {
-            try tokens.delete()
+            try secrets.delete()
         } catch {
             message = Self.describe(error)
             return
