@@ -35,6 +35,21 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     let windySharing = PWSSharing(service: .windy)
     let dirigera = DirigeraConnection()
     let presence = PresenceMonitor()
+    private(set) lazy var heater = HeaterAutomation(environment: HeaterAutomation.Environment(
+        hub: { [unowned self] in self.dirigera.hubAPI() },
+        outletID: { [unowned self] in self.dirigera.configuration.outletID },
+        meterID: { [unowned self] in self.dirigera.meter?.id },
+        reading: { [unowned self] id in self.sensors.first { $0.id == id }?.measurement },
+        outdoorTemperature: { [unowned self] in
+            self.sensors.featuredOutdoor?.measurement.flatMap { $0.isStale() ? nil : $0.temperature }
+        },
+        isPresent: { [unowned self] in self.presence.state.isPresent },
+        readNow: { [unowned self] id in self.readNow(id) },
+        hubFailed: { [unowned self] error in self.dirigera.hubFailed(error) },
+        store: { [unowned self] in self.historyStore },
+        now: { Date() },
+        calendar: .current
+    ))
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -96,6 +111,9 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         ) { [weak self] _ in
             Task { @MainActor in self?.realignSchedule() }
         }
+        // The outlet's meter comes from the device list: the sessions record its counter.
+        dirigera.refresh()
+        heater.start()
     }
 
     func renameSensor(_ id: UUID, to name: String) {
@@ -153,6 +171,17 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         scanTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.endScan() }
         }
+    }
+
+    /// Reads one thermometer now, by direct connection to the peripheral Core Bluetooth already knows, without a scan:
+    /// the heater rule's five-minute reads. Skipped while a check runs, which reads every thermometer anyway.
+    func readNow(_ id: UUID) {
+        guard bluetoothState == .ready, !isScanning, activeSensorID == nil,
+              let peripheral = peripherals[id] ?? central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        peripherals[id] = peripheral
+        queue = ReadQueue()
+        queue.enqueue(id)
+        readNext()
     }
 
     /// Automatic checks start at :00, :15, :30 and :45, skipping a quarter that comes less than half an

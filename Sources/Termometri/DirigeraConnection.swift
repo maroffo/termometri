@@ -192,35 +192,35 @@ final class DirigeraConnection: ObservableObject {
         message = "Abbinamento annullato."
     }
 
-    /// Does nothing while a pairing runs or a changed certificate waits for the user's decision.
-    func refresh() {
-        guard isPaired, !isPairing, changedCertificate == nil else { return }
-        let api: any DirigeraHubAPI
-        let host: String
-        if let hub, let current = configuration.host {
-            api = hub
-            host = current
-        } else {
-            do {
-                guard let secret = try secrets.read() else {
-                    message = DirigeraSecretError.missing.errorDescription ?? ""
-                    return
-                }
-                // Host and certificate come from the Keychain item, never from the editable preferences.
-                api = try makeHubAPI(secret.host, secret.certificateSHA256, secret.token)
-                host = secret.host
-                // The item may have been unreadable at start: the copy shown in the panel follows it now.
-                if configuration.host != secret.host || configuration.certificateSHA256 != secret.certificateSHA256 {
-                    configuration = DirigeraConfiguration(host: secret.host, certificateSHA256: secret.certificateSHA256,
-                                                          outletID: configuration.outletID)
-                    persist()
-                }
-            } catch {
-                message = Self.describe(error)
-                return
+    /// The client for requests that carry the token, shared by the panel and the heater automation. Nil while a pairing
+    /// runs, while a changed certificate waits for the user's decision, or when the Keychain item cannot be read.
+    func hubAPI() -> (any DirigeraHubAPI)? {
+        guard isPaired, !isPairing, changedCertificate == nil else { return nil }
+        if let hub { return hub }
+        do {
+            guard let secret = try secrets.read() else {
+                message = DirigeraSecretError.missing.errorDescription ?? ""
+                return nil
+            }
+            // Host and certificate come from the Keychain item, never from the editable preferences.
+            let api = try makeHubAPI(secret.host, secret.certificateSHA256, secret.token)
+            // The item may have been unreadable at start: the copy shown in the panel follows it now.
+            if configuration.host != secret.host || configuration.certificateSHA256 != secret.certificateSHA256 {
+                configuration = DirigeraConfiguration(host: secret.host, certificateSHA256: secret.certificateSHA256,
+                                                      outletID: configuration.outletID)
+                persist()
             }
             hub = api
+            return api
+        } catch {
+            message = Self.describe(error)
+            return nil
         }
+    }
+
+    /// Does nothing while a pairing runs or a changed certificate waits for the user's decision.
+    func refresh() {
+        guard let api = hubAPI(), let host = configuration.host else { return }
         stopTask()
         isLoading = true
         let generation = generation
@@ -233,17 +233,22 @@ final class DirigeraConnection: ObservableObject {
                 self.message = "Abbinato al DIRIGERA \(host)."
             } catch {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
-                if error as? DirigeraError == .unauthorized || error as? DirigeraError == .certificateMismatch {
-                    // What was listed no longer comes from a trusted, authorized hub.
-                    self.devices = []
-                    self.devicesFetchedAt = nil
-                    self.hub = nil
-                }
+                if let error = error as? DirigeraError { self.hubFailed(error) }
                 self.message = Self.describe(error, paired: true)
             }
             self?.isLoading = false
             self?.task = nil
         }
+    }
+
+    /// A refused token or another certificate: what was listed no longer comes from a trusted, authorized hub,
+    /// and the next request builds the client again from the Keychain.
+    func hubFailed(_ error: DirigeraError) {
+        guard error == .unauthorized || error == .certificateMismatch else { return }
+        devices = []
+        devicesFetchedAt = nil
+        hub = nil
+        message = Self.describe(error, paired: true)
     }
 
     func selectOutlet(_ id: String?) {

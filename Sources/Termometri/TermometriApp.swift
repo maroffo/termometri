@@ -10,7 +10,7 @@ struct TermometriApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ThermometersView(monitor: monitor) { id in
+            ThermometersView(monitor: monitor, heater: monitor.heater) { id in
                 detailWindows.show(sensorID: id, monitor: monitor)
             }
         } label: {
@@ -43,6 +43,7 @@ final class MinuteClock: ObservableObject {
 
 struct ThermometersView: View {
     @ObservedObject var monitor: ThermometerMonitor
+    @ObservedObject var heater: HeaterAutomation
     let openSensor: (UUID) -> Void
 
     var body: some View {
@@ -62,11 +63,21 @@ struct ThermometersView: View {
                 isBusy: monitor.isScanning || monitor.activeSensorID != nil,
                 status: statusMessage,
                 storageError: monitor.storageError,
+                heater: heaterLine,
                 canRefresh: monitor.canRefresh,
                 refresh: monitor.refresh,
                 open: openSensor
             )
         }
+    }
+
+    /// Only when there is something to know: the rule keeps the heater on, or cannot do its job.
+    private var heaterLine: (text: String, isProblem: Bool)? {
+        if let session = heater.state.session {
+            return ("Termoventilatore acceso dalle \(session.startedAt.formatted(date: .omitted, time: .shortened))", false)
+        }
+        if heater.configuration.isEnabled, let problem = heater.problem { return (problem, true) }
+        return nil
     }
 
     private var statusMessage: String {

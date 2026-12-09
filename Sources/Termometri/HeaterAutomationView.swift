@@ -1,5 +1,5 @@
-// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice and presence settings
-// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; it never switches the outlet
+// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice, presence and rule
+// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; switching is left to HeaterAutomation
 import SwiftUI
 import ThermometerCore
 
@@ -8,12 +8,14 @@ private typealias HeaterViewState<Value> = SwiftUI.State<Value>
 struct HeaterAutomationView: View {
     @ObservedObject var connection: DirigeraConnection
     let presence: PresenceMonitor
+    @ObservedObject var heater: HeaterAutomation
+    let sensorID: UUID
     @HeaterViewState private var host = ""
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Collega Termometri all’hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
+                Text("Collega Termometri all’hub IKEA DIRIGERA per accendere e spegnere la presa del termoventilatore secondo la regola qui sotto. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
                     .font(.callout).foregroundStyle(.secondary)
                 if connection.isPaired {
                     pairedContent
@@ -26,6 +28,8 @@ struct HeaterAutomationView: View {
                 }
                 Divider()
                 HeaterPresenceView(presence: presence)
+                Divider()
+                HeaterRuleView(heater: heater, sensorID: sensorID, hasOutlet: connection.configuration.outletID != nil)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,7 +68,11 @@ struct HeaterAutomationView: View {
                 Text(outlet.name).tag(Optional(outlet.id))
             }
         }
-        .disabled(connection.isPairing)
+        .disabled(connection.isPairing || heater.state.session != nil)
+        if heater.state.session != nil {
+            Text("Durante un’accensione della regola la presa non si cambia.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         if let outlet = connection.outlet {
             Text(status(of: outlet)).font(.callout)
         } else if connection.isOutletMissing {
@@ -101,6 +109,7 @@ struct HeaterAutomationView: View {
             }
             Spacer()
             Button("Dimentica il DIRIGERA") { connection.forget() }
+                .disabled(heater.state.session != nil)
         }
     }
 
