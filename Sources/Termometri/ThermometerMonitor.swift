@@ -33,6 +33,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     @Published private(set) var storageError: String?
     let sharing = PWSSharing()
     let windySharing = PWSSharing(service: .windy)
+    let dirigera = DirigeraConnection()
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]

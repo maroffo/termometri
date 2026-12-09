@@ -9,6 +9,7 @@ LYWSD03MMC e mostra le misure nella barra dei menu.
 - Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
 - Storico locale in SQLite, conservato tra un avvio e l’altro.
 - Condivisione opzionale delle letture esterne con PWSweather e Windy.com.
+- Collegamento a un hub IKEA DIRIGERA e scelta della presa del termoventilatore.
 
 L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth e
 SQLite di macOS, senza dipendenze esterne.
@@ -161,12 +162,41 @@ usato per PWSweather. I due invii hanno credenziali, conferme e interruttori
 separati. Windy può impiegare fino a 15 minuti per mostrare una nuova stazione
 sulla mappa. Il link alla mappa è nella scheda della stazione.
 
+## Termoventilatore (IKEA DIRIGERA)
+
+Nel dettaglio di un termometro interno, la sezione **Termoventilatore** collega
+Termometri a un hub IKEA DIRIGERA nella rete di casa e permette di scegliere la
+presa del termoventilatore, anche una presa Matter di altre marche già aggiunta
+al DIRIGERA. La sezione mostra se la presa è accesa e, se la presa misura i
+consumi, la potenza assorbita. Termometri non accende né spegne la presa.
+
+1. Inserisci l’indirizzo del DIRIGERA: il nome che il hub annuncia in rete
+   (per esempio `gw2-….local`) oppure il suo indirizzo IP.
+2. Premi **Abbina**, poi il pulsante sotto il DIRIGERA entro due minuti.
+3. Scegli la presa nell’elenco.
+
+Al primo collegamento macOS chiede il permesso di accedere alla rete locale.
+La comunicazione resta in casa e non passa dal cloud IKEA. Il DIRIGERA usa un
+certificato autofirmato: Termometri ne memorizza l’impronta durante
+l’abbinamento e da quel momento rifiuta qualsiasi altro certificato, così il
+token non può finire a un altro dispositivo della rete. Se il hub viene
+sostituito o cambia certificato, Termometri lo segnala e chiede un nuovo
+abbinamento. **Dimentica il DIRIGERA** cancella indirizzo, impronta, presa
+scelta e token.
+
+L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento del hub
+può cambiarla. Riferimenti: [Leggin/dirigera](https://github.com/Leggin/dirigera)
+e [lpgera/dirigera](https://github.com/lpgera/dirigera).
+
 ## Dati locali
 
 Le ultime misure, i nomi, la posizione Interno/Esterno e la configurazione
 PWSweather priva della chiave API si trovano nelle preferenze `local.max.Termometri`.
 La chiave resta nel servizio Portachiavi `local.max.Termometri.pwsweather`.
 Questi identificativi sono mantenuti per compatibilità con i dati già salvati.
+Indirizzo del DIRIGERA, impronta del suo certificato e presa scelta sono nelle stesse
+preferenze, alla voce `dirigera.v1`; il token di accesso è nel servizio Portachiavi
+`local.max.Termometri.dirigera`.
 
 Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
 
@@ -187,8 +217,9 @@ zsh test.sh
 
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
-persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello
-e condivisione PWSweather.
+persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
+condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
+abbinamento, scelta della presa).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
 né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
