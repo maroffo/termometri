@@ -26,4 +26,16 @@ public enum SamplingPolicy {
         let next = nextRefresh(after: date)
         return runsScheduledCheck(lastCheckStartedAt: lastCheckStartedAt, at: next) ? next : nextRefresh(after: next)
     }
+
+    public static let sessionReadInterval: TimeInterval = 5 * 60
+
+    /// While the heater runs in an automatic session, the rule's thermometer alone is also read every five minutes.
+    /// Five minutes divides a quarter, so these reads fall locally on :05, :10, :20, :25 and so on; the quarters
+    /// stay with the regular check, which reads every thermometer. A skipped quarter leaves a ten-minute gap.
+    public static func nextSessionRead(after date: Date) -> Date {
+        var slot = (date.timeIntervalSince1970 / sessionReadInterval).rounded(.down) + 1
+        let perQuarter = (refreshInterval / sessionReadInterval).rounded()
+        if slot.truncatingRemainder(dividingBy: perQuarter) == 0 { slot += 1 }
+        return Date(timeIntervalSince1970: slot * sessionReadInterval)
+    }
 }

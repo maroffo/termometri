@@ -91,6 +91,48 @@ public struct HistoryPoint: Identifiable {
     public let segment: Int
 }
 
+/// One switch-on of the heater, from the moment the outlet was seen on to the moment it was seen off.
+public struct HeaterSessionRecord: Equatable, Sendable {
+    public enum Origin: String, Sendable {
+        case automatic, manual
+    }
+
+    /// What was measured at one end of the session. Any of it may be missing: an outlet without a meter,
+    /// no recent reading.
+    public struct Conditions: Equatable, Sendable {
+        /// The outlet meter's counter, in kWh.
+        public let energy: Double?
+        /// The rule's thermometer, in °C.
+        public let indoor: Double?
+        /// The outdoor thermometer, in °C.
+        public let outdoor: Double?
+
+        public init(energy: Double?, indoor: Double?, outdoor: Double?) {
+            self.energy = energy
+            self.indoor = indoor
+            self.outdoor = outdoor
+        }
+    }
+
+    public let outletID: String
+    public let sensorID: UUID
+    public let origin: Origin
+    public let startedAt: Date
+    public let start: Conditions
+    /// Nil while the session is open.
+    public let endedAt: Date?
+    /// Nil while open, or for a reason this version does not know.
+    public let endReason: HeaterOffReason?
+    public let end: Conditions?
+
+    /// In watts, from the meter's counter at both ends.
+    public var averagePower: Double? {
+        guard let endedAt, let first = start.energy, let last = end?.energy, last >= first else { return nil }
+        let seconds = endedAt.timeIntervalSince(startedAt)
+        return seconds > 0 ? (last - first) * 3_600_000 / seconds : nil
+    }
+}
+
 public final class HistoryStore {
     public struct StoreError: Error, CustomStringConvertible {
         public let description: String
@@ -121,6 +163,23 @@ public final class HistoryStore {
                     PRIMARY KEY (sensor_id, recorded_at)
                 ) WITHOUT ROWID
                 """)
+            try execute("""
+                CREATE TABLE IF NOT EXISTS heater_sessions (
+                    outlet_id TEXT NOT NULL,
+                    started_at REAL NOT NULL,
+                    sensor_id TEXT NOT NULL,
+                    origin TEXT NOT NULL,
+                    start_energy REAL,
+                    start_indoor REAL,
+                    start_outdoor REAL,
+                    ended_at REAL,
+                    end_reason TEXT,
+                    end_energy REAL,
+                    end_indoor REAL,
+                    end_outdoor REAL,
+                    PRIMARY KEY (outlet_id, started_at)
+                ) WITHOUT ROWID
+                """)
         } catch {
             sqlite3_close(database)
             database = nil
@@ -143,6 +202,70 @@ public final class HistoryStore {
         try check(sqlite3_bind_int(statement, 4, Int32(reading.humidity)))
         try check(sqlite3_bind_double(statement, 5, reading.batteryVoltage))
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+    }
+
+    /// Opening a session that is already there, as when the app resumes it after a restart, changes nothing.
+    public func openHeaterSession(outletID: String, sensorID: UUID, origin: HeaterSessionRecord.Origin, at date: Date,
+                                  conditions: HeaterSessionRecord.Conditions) throws {
+        let statement = try prepare("""
+            INSERT OR IGNORE INTO heater_sessions
+                (outlet_id, started_at, sensor_id, origin, start_energy, start_indoor, start_outdoor)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_text(statement, 1, outletID, -1, transient))
+        try check(sqlite3_bind_double(statement, 2, date.timeIntervalSince1970))
+        try check(sqlite3_bind_text(statement, 3, sensorID.uuidString, -1, transient))
+        try check(sqlite3_bind_text(statement, 4, origin.rawValue, -1, transient))
+        try bind(conditions, to: statement, from: 5)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+    }
+
+    /// Only an open session is closed: a later close of the same session keeps the first end.
+    public func closeHeaterSession(outletID: String, startedAt: Date, at date: Date, reason: HeaterOffReason,
+                                   conditions: HeaterSessionRecord.Conditions) throws {
+        let statement = try prepare("""
+            UPDATE heater_sessions
+            SET ended_at = ?, end_reason = ?, end_energy = ?, end_indoor = ?, end_outdoor = ?
+            WHERE outlet_id = ? AND started_at = ? AND ended_at IS NULL
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        try check(sqlite3_bind_text(statement, 2, reason.rawValue, -1, transient))
+        try bind(conditions, to: statement, from: 3)
+        try check(sqlite3_bind_text(statement, 6, outletID, -1, transient))
+        try check(sqlite3_bind_double(statement, 7, startedAt.timeIntervalSince1970))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+    }
+
+    /// Sessions started at `date` or later, oldest first.
+    public func heaterSessions(since date: Date) throws -> [HeaterSessionRecord] {
+        let statement = try prepare("""
+            SELECT outlet_id, started_at, sensor_id, origin, start_energy, start_indoor, start_outdoor,
+                   ended_at, end_reason, end_energy, end_indoor, end_outdoor
+            FROM heater_sessions
+            WHERE started_at >= ?
+            ORDER BY started_at, outlet_id
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        var sessions: [HeaterSessionRecord] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return sessions }
+            guard result == SQLITE_ROW else { throw storeError() }
+            let endedAt = optionalDouble(statement, 7).map(Date.init(timeIntervalSince1970:))
+            sessions.append(HeaterSessionRecord(
+                outletID: text(statement, 0) ?? "",
+                sensorID: text(statement, 2).flatMap(UUID.init(uuidString:)) ?? UUID(),
+                origin: text(statement, 3).flatMap(HeaterSessionRecord.Origin.init(rawValue:)) ?? .manual,
+                startedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                start: conditions(statement, from: 4),
+                endedAt: endedAt,
+                endReason: text(statement, 8).flatMap(HeaterOffReason.init(rawValue:)),
+                end: endedAt == nil ? nil : conditions(statement, from: 9)
+            ))
+        }
     }
 
     public func dailyTemperatures(for sensorID: UUID, days: Int, now: Date = Date(),
@@ -243,6 +366,30 @@ public final class HistoryStore {
                                                timestamp: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)))
         default: throw storeError()
         }
+    }
+
+    private func bind(_ conditions: HeaterSessionRecord.Conditions, to statement: OpaquePointer, from index: Int32) throws {
+        for (offset, value) in [conditions.energy, conditions.indoor, conditions.outdoor].enumerated() {
+            let position = index + Int32(offset)
+            if let value {
+                try check(sqlite3_bind_double(statement, position, value))
+            } else {
+                try check(sqlite3_bind_null(statement, position))
+            }
+        }
+    }
+
+    private func conditions(_ statement: OpaquePointer, from index: Int32) -> HeaterSessionRecord.Conditions {
+        HeaterSessionRecord.Conditions(energy: optionalDouble(statement, index), indoor: optionalDouble(statement, index + 1),
+                                       outdoor: optionalDouble(statement, index + 2))
+    }
+
+    private func optionalDouble(_ statement: OpaquePointer, _ index: Int32) -> Double? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_double(statement, index)
+    }
+
+    private func text(_ statement: OpaquePointer, _ index: Int32) -> String? {
+        sqlite3_column_text(statement, index).map { String(cString: $0) }
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer {
