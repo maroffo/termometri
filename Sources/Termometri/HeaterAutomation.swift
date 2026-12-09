@@ -25,9 +25,25 @@ final class HeaterAutomation: ObservableObject {
     /// What survives a restart besides the settings.
     private struct Saved: Codable {
         var state = HeaterRuleState()
-        /// The outlet `state` describes. It follows the chosen outlet only while nothing is on, so a change of
-        /// outlet never leaves a running heater without the rule.
+        /// The outlet `state` describes. It moves to the chosen outlet only once the old one is seen off, so a
+        /// change of outlet never leaves a running heater without the rule or without its scenes.
         var outletID: String?
+        /// Every outlet the rule has followed: Termometri deletes safety scenes only for these.
+        var outlets: Set<String> = []
+
+        init(state: HeaterRuleState = HeaterRuleState(), outletID: String? = nil, outlets: Set<String> = []) {
+            self.state = state
+            self.outletID = outletID
+            self.outlets = outlets
+        }
+
+        /// State saved by an earlier version lacks the newer keys: they take their defaults.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            state = try container.decodeIfPresent(HeaterRuleState.self, forKey: .state) ?? HeaterRuleState()
+            outletID = try container.decodeIfPresent(String.self, forKey: .outletID)
+            outlets = try container.decodeIfPresent(Set<String>.self, forKey: .outlets) ?? []
+        }
     }
 
     static let configurationKey = "heaterRule.v1"
@@ -47,8 +63,12 @@ final class HeaterAutomation: ObservableObject {
     private let defaults: UserDefaults
     private let environment: Environment
     private var outletID: String?
+    private var outlets: Set<String>
     private var sceneCheck: (wanted: [DirigeraSafetyScene], at: Date)?
-    /// A switch-on on its way to the hub, not yet in `state`.
+    private var lastSceneWrite: Date?
+    /// Readings in a row that found the outlet missing from the hub.
+    private var missingReads = 0
+    /// A switch-on being prepared or on its way to the hub, not yet in `state`.
     private var switchingOn = false
     private var isTicking = false
     private var tickAgain = false
@@ -72,6 +92,7 @@ final class HeaterAutomation: ObservableObject {
         let saved = defaults.data(forKey: Self.stateKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         state = saved.state
         outletID = saved.outletID
+        outlets = saved.outlets
     }
 
     /// The minute timer, and the switch-off before sleep, shutdown and quit.
@@ -132,10 +153,11 @@ final class HeaterAutomation: ObservableObject {
         settingsChanged()
     }
 
-    /// Before the hub is forgotten: what is running can no longer be read or switched, so it is closed here.
+    /// After the hub is forgotten: what is running can no longer be read or switched, so it is closed here.
     /// The heater, if on, is switched off by the hub's scene B.
     func forgetHub() {
-        endLocally(.disabled)
+        endLocally(.hubForgotten)
+        problem = nil
     }
 
     private func settingsChanged() {
@@ -173,16 +195,19 @@ final class HeaterAutomation: ObservableObject {
 
     private func step() async {
         let chosen = environment.outletID()
-        if outletID != chosen, !isOpen {
-            outletID = chosen
-            forgetObservations()
+        // Nothing followed yet, or state saved by a version that did not keep the outlet: take the chosen one.
+        if outletID == nil, let chosen {
+            follow(chosen)
         }
-        let isActive = configuration.isEnabled && configuration.sensorID != nil && outletID != nil && outletID == chosen
+        var isActive: Bool {
+            configuration.isEnabled && configuration.sensorID != nil && outletID != nil && outletID == chosen
+        }
+        let isMoving = outletID != chosen
         // The rule off and nothing running: the next activation starts from a fresh reading.
-        if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
+        if !isActive, !isOpen, !isMoving, state.expectedIsOn != nil { forgetObservations() }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
-        // Nothing to switch and nothing left on the hub: the hub is not asked anything.
-        guard isActive || isOpen || sceneCheck?.wanted != wanted else { return }
+        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
+        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
                 problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento."
@@ -196,12 +221,33 @@ final class HeaterAutomation: ObservableObject {
         } else {
             outletIsOn = nil
         }
+        // Another outlet chosen: the rule moves there once nothing runs on the old one and it is seen off, or gone.
+        if outletID != chosen, !isOpen, outletIsOn == false || missingReads >= 2 {
+            outletID = nil
+            outlet = nil
+            if let chosen {
+                follow(chosen)
+                outlet = await read(chosen, hub: hub)
+            } else {
+                forgetObservations()
+                save()
+            }
+        }
+        let wantedNow = isActive ? safetyScenes(for: outletID ?? "") : []
         if let outletID, isActive || isOpen {
-            await decideAndSwitch(hub: hub, outletID: outletID, outlet: outlet, isActive: isActive, wanted: wanted)
+            await decideAndSwitch(hub: hub, outletID: outletID, outlet: outlet, isActive: isActive, wanted: wantedNow)
         }
         // Scenes leave the hub only once the heater is known to be off: an on-period keeps the scenes it started with.
         let mayBeOn = isOpen || (outletID != nil && outletIsOn != false)
-        await keepScenes(hub: hub, wanted: wanted, deleting: !mayBeOn)
+        await keepScenes(hub: hub, wanted: wantedNow, deleting: !mayBeOn)
+    }
+
+    private func follow(_ outlet: String) {
+        outletID = outlet
+        outlets.insert(outlet)
+        missingReads = 0
+        if !isOpen { forgetObservations() }
+        save()
     }
 
     private func read(_ outletID: String, hub: any DirigeraHubAPI) async -> HeaterOutletReading? {
@@ -214,13 +260,21 @@ final class HeaterAutomation: ObservableObject {
                 return nil
             }
             outletIsOn = isOn
+            missingReads = 0
             return HeaterOutletReading(isOn: isOn, at: environment.now())
         } catch {
             outletIsOn = nil
-            if error as? DirigeraError == .deviceNotFound { endLocally(.outletRemoved) }
+            if error as? DirigeraError == .deviceNotFound { noteMissing() }
             report(error)
             return nil
         }
+    }
+
+    /// The hub says the outlet is not there. Twice in a row, what runs on it is closed: the hub can neither switch
+    /// it nor run its scenes any more.
+    private func noteMissing() {
+        missingReads += 1
+        if missingReads >= 2 { endLocally(.outletRemoved) }
     }
 
     private func decideAndSwitch(hub: any DirigeraHubAPI, outletID: String, outlet: HeaterOutletReading?, isActive: Bool,
@@ -238,10 +292,15 @@ final class HeaterAutomation: ObservableObject {
 
         switch decision.command {
         case .turnOn?:
-            // Never on unless both scenes are on the hub now: they switch the heater off even when the Mac cannot.
+            // From here a stop switches the heater off and changes the state, so this switch-on stops or is undone.
+            switchingOn = true
+            defer { switchingOn = false }
+            // Never on unless both scenes are on the hub now, in a list taken after the last change Termometri made
+            // to them: they switch the heater off even when the Mac cannot.
+            guard now.timeIntervalSince(lastSceneWrite ?? .distantPast) >= 1 else { return }
             do {
-                let missing = DirigeraSafetyScene.changes(current: try await hub.scenes(), wanted: wanted).create
-                guard missing.isEmpty, !wanted.isEmpty else {
+                let listed = try await hub.scenes()
+                guard !wanted.isEmpty, DirigeraSafetyScene.changes(current: listed, wanted: wanted, outlets: outlets).create.isEmpty else {
                     sceneCheck = nil
                     return
                 }
@@ -252,17 +311,17 @@ final class HeaterAutomation: ObservableObject {
             // The meter's counter before the heater draws anything.
             let energy = await meterEnergy(hub: hub)
             guard state == before else { return }
-            switchingOn = true
             do {
                 try await hub.setOutlet(id: outletID, isOn: true)
             } catch {
-                switchingOn = false
                 report(error)
                 return
             }
-            switchingOn = false
-            // A stop that arrived while the command was on its way has already switched the heater off.
-            guard state == before, let session = next.session, let sensorID = configuration.sensorID else { return }
+            guard state == before, let session = next.session, let sensorID = configuration.sensorID else {
+                // A stop came while the command was on its way, and its switch-off may have reached the hub first.
+                try? await hub.setOutlet(id: outletID, isOn: false)
+                return
+            }
             commit(next)
             outletIsOn = true
             let conditions = HeaterSessionRecord.Conditions(energy: energy, indoor: reading?.temperature,
@@ -276,7 +335,7 @@ final class HeaterAutomation: ObservableObject {
             do {
                 try await hub.setOutlet(id: outletID, isOn: false)
             } catch {
-                if error as? DirigeraError == .deviceNotFound { endLocally(.outletRemoved) }
+                if error as? DirigeraError == .deviceNotFound { noteMissing() }
                 report(error)
                 return
             }
@@ -315,12 +374,26 @@ final class HeaterAutomation: ObservableObject {
         let now = environment.now()
         if let check = sceneCheck, check.wanted == wanted, now.timeIntervalSince(check.at) < Self.sceneCheckInterval { return }
         do {
-            let changes = DirigeraSafetyScene.changes(current: try await hub.scenes(), wanted: wanted)
-            for scene in changes.create { try await hub.createScene(scene) }
-            if deleting {
-                for id in changes.delete { try await hub.deleteScene(id: id) }
+            let listed = try await hub.scenes()
+            let changes = DirigeraSafetyScene.changes(current: listed, wanted: wanted, outlets: outlets)
+            // A scene listed under the very name Termometri gives it, in a shape it does not recognize: created and
+            // then changed in the IKEA app or by a hub update. Creating another would only add copies.
+            let unseen = changes.create.filter { scene in listed.contains { $0.name == scene.name && $0.safety == nil } }
+            for scene in changes.create where !unseen.contains(scene) {
+                try await hub.createScene(scene)
+                lastSceneWrite = now
             }
-            sceneCheck = deleting || changes.delete.isEmpty ? (wanted, now) : nil
+            if deleting {
+                for id in changes.delete {
+                    try await hub.deleteScene(id: id)
+                    lastSceneWrite = now
+                }
+            }
+            let done = (deleting || changes.delete.isEmpty) && unseen.isEmpty
+            sceneCheck = done ? (wanted, now) : nil
+            if !unseen.isEmpty {
+                problem = "Sul DIRIGERA c’è una scena di sicurezza di Termometri in una forma che non riconosce, cambiata nell’app IKEA o da un aggiornamento dell’hub: il termoventilatore resta spento. Cancellala nell’app IKEA e Termometri la ricrea."
+            }
         } catch {
             sceneCheck = nil
             report(error)
@@ -354,8 +427,9 @@ final class HeaterAutomation: ObservableObject {
         var next = state
         next.lastCommandAt = now
         guard let session = state.session else {
-            // The switch-on never reached the rule's state, which still has the heater off; the changed state also
-            // keeps the switch-on from being recorded when its answer comes.
+            // The switch-on never reached the rule's state, which still has the heater off. The changed state keeps
+            // it from going on; should it land anyway, the next reading that finds the heater on switches it off.
+            next.pendingOff = reason
             if succeeded { next.lastSwitchAt = now }
             commit(next)
             return
@@ -404,7 +478,9 @@ final class HeaterAutomation: ObservableObject {
                 try $0.closeHeaterSession(outletID: outletID, startedAt: start, at: now, reason: reason, conditions: conditions)
             }
         }
-        lastAction = "Accensione chiusa alle \(clock(now)) senza comandare la presa: \(Self.describe(reason))."
+        lastAction = reason == .outletRemoved
+            ? "Accensione chiusa alle \(clock(now)): la presa non è più sul DIRIGERA, che non può più spegnerla. Se è accesa, spegnila a mano."
+            : "Accensione chiusa alle \(clock(now)) senza comandare la presa: \(Self.describe(reason))."
     }
 
     private func forgetObservations() {
@@ -449,7 +525,11 @@ final class HeaterAutomation: ObservableObject {
 
     private func commit(_ next: HeaterRuleState) {
         state = next
-        if let data = try? JSONEncoder().encode(Saved(state: state, outletID: outletID)) {
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(Saved(state: state, outletID: outletID, outlets: outlets)) {
             defaults.set(data, forKey: Self.stateKey)
         }
     }
@@ -491,6 +571,7 @@ final class HeaterAutomation: ObservableObject {
         case .failsafe: return "scena di sicurezza del DIRIGERA"
         case .manual: return "a mano"
         case .outletRemoved: return "la presa non è più sul DIRIGERA"
+        case .hubForgotten: return "DIRIGERA dimenticato"
         }
     }
 

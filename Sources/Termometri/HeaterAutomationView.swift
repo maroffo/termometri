@@ -68,9 +68,9 @@ struct HeaterAutomationView: View {
                 Text(outlet.name).tag(Optional(outlet.id))
             }
         }
-        .disabled(connection.isPairing || heater.state.session != nil)
-        if heater.state.session != nil {
-            Text("Durante un’accensione della regola la presa non si cambia.")
+        .disabled(connection.isPairing || heaterMayBeOn)
+        if heaterMayBeOn {
+            Text("Con il termoventilatore acceso la presa non si cambia.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let outlet = connection.outlet {
@@ -112,8 +112,8 @@ struct HeaterAutomationView: View {
             }
             Spacer()
             Button("Dimentica il DIRIGERA") {
-                heater.forgetHub()
                 connection.forget()
+                if !connection.isPaired { heater.forgetHub() }
             }
         }
     }
@@ -136,9 +136,16 @@ struct HeaterAutomationView: View {
         }
     }
 
-    /// The rule's own reading, when it is newer than the device list: it follows each switch within a minute.
+    private var heaterMayBeOn: Bool {
+        heater.state.session != nil || heater.state.manualSince != nil || heater.outletIsOn == true
+    }
+
+    /// The rule's own reading, while it reads every minute and when it is newer than the device list.
     private var ruleReadAt: Date? {
-        guard let readAt = heater.outletReadAt, readAt > (connection.devicesFetchedAt ?? .distantPast) else { return nil }
+        let isReading = heater.configuration.isEnabled || heater.state.session != nil || heater.state.manualSince != nil
+        guard isReading, let readAt = heater.outletReadAt, readAt > (connection.devicesFetchedAt ?? .distantPast) else {
+            return nil
+        }
         return readAt
     }
 
@@ -147,7 +154,7 @@ struct HeaterAutomationView: View {
             switch heater.outletIsOn {
             case true?: return "Accesa"
             case false?: return "Spenta"
-            case nil: return "La presa non risponde al DIRIGERA."
+            case nil: return "Stato della presa sconosciuto: vedi il messaggio della regola."
             }
         }
         guard outlet.isReachable else { return "La presa non risponde al DIRIGERA." }

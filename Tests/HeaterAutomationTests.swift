@@ -15,21 +15,27 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
 /// The outlet, its meter and the scenes, as a hub would keep them. Every call is logged in order.
 private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
     private let lock = NSLock()
-    private var isOn = false
+    private var on: [String: Bool] = [:]
     private var energy = 12.5
     private var list: [DirigeraScene] = []
     private var created = 0
     private var calls: [String] = []
-    private var switchError: DirigeraError?
+    private var switchErrors: [Bool: DirigeraError] = [:]
+    private var switchDelays: [Bool: UInt64] = [:]
     private var deviceError: DirigeraError?
     private var scenesError: DirigeraError?
-    private var switchDelay: UInt64 = 0
+    private var deleteError: DirigeraError?
+    private var scenesDelay: UInt64 = 0
+    private var meterDelay: UInt64 = 0
     private var reachable = true
 
+    /// The outlet the tests mostly use.
     var outletIsOn: Bool {
-        get { lock.withLock { isOn } }
-        set { lock.withLock { isOn = newValue } }
+        get { isOn("plug_1") }
+        set { set("plug_1", on: newValue) }
     }
+    func isOn(_ id: String) -> Bool { lock.withLock { on[id] ?? false } }
+    func set(_ id: String, on value: Bool) { lock.withLock { on[id] = value } }
     var meter: Double {
         get { lock.withLock { energy } }
         set { lock.withLock { energy = newValue } }
@@ -37,10 +43,22 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
     var scenesOnHub: [DirigeraScene] { lock.withLock { list } }
     var log: [String] { lock.withLock { calls } }
     func clearLog() { lock.withLock { calls = [] } }
-    func failSwitch(_ error: DirigeraError?) { lock.withLock { switchError = error } }
+    /// Both directions, or only switching on or off.
+    func failSwitch(_ error: DirigeraError?, isOn: Bool? = nil) {
+        lock.withLock {
+            for direction in isOn.map({ [$0] }) ?? [true, false] { switchErrors[direction] = error }
+        }
+    }
+    func delaySwitch(seconds: Double, isOn: Bool? = nil) {
+        lock.withLock {
+            for direction in isOn.map({ [$0] }) ?? [true, false] { switchDelays[direction] = UInt64(seconds * 1_000_000_000) }
+        }
+    }
     func failDevice(_ error: DirigeraError?) { lock.withLock { deviceError = error } }
     func failScenes(_ error: DirigeraError?) { lock.withLock { scenesError = error } }
-    func delaySwitch(seconds: Double) { lock.withLock { switchDelay = UInt64(seconds * 1_000_000_000) } }
+    func failDelete(_ error: DirigeraError?) { lock.withLock { deleteError = error } }
+    func delayScenes(seconds: Double) { lock.withLock { scenesDelay = UInt64(seconds * 1_000_000_000) } }
+    func delayMeter(seconds: Double) { lock.withLock { meterDelay = UInt64(seconds * 1_000_000_000) } }
     func add(_ scene: DirigeraScene) { lock.withLock { list.append(scene) } }
     func remove(scene id: String) { lock.withLock { list.removeAll { $0.id == id } } }
     func setReachable(_ value: Bool) { lock.withLock { reachable = value } }
@@ -48,31 +66,42 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
     func devices() async throws -> [DirigeraDevice] { [] }
 
     func device(id: String) async throws -> DirigeraDevice {
-        try lock.withLock {
+        let delay = lock.withLock { () -> UInt64 in
             calls.append("device \(id)")
+            return id == "meter_1" ? meterDelay : 0
+        }
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        return try lock.withLock {
             if let deviceError { throw deviceError }
             if id == "meter_1" {
                 return DirigeraDevice(id: id, type: "electricalSensor", name: "Stufa", relationID: "plug", isReachable: true,
-                                      isOn: nil, activePower: isOn ? 900 : 0, totalEnergy: energy)
+                                      isOn: nil, activePower: on["plug_1"] == true ? 900 : 0, totalEnergy: energy)
             }
             return DirigeraDevice(id: id, type: "outlet", name: "Stufa", relationID: "plug", isReachable: reachable,
-                                  isOn: isOn, activePower: nil, totalEnergy: nil)
+                                  isOn: on[id] ?? false, activePower: nil, totalEnergy: nil)
         }
     }
 
     func setOutlet(id: String, isOn: Bool) async throws {
         let (error, delay) = lock.withLock { () -> (DirigeraError?, UInt64) in
             calls.append("switch \(isOn ? "on" : "off")")
-            return (switchError, switchDelay)
+            return (switchErrors[isOn], switchDelays[isOn] ?? 0)
         }
         if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         if let error { throw error }
-        lock.withLock { self.isOn = isOn }
+        lock.withLock {
+            on[id] = isOn
+            calls.append("landed \(isOn ? "on" : "off")")
+        }
     }
 
     func scenes() async throws -> [DirigeraScene] {
-        try lock.withLock {
+        let delay = lock.withLock { () -> UInt64 in
             calls.append("scenes")
+            return scenesDelay
+        }
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        return try lock.withLock {
             if let scenesError { throw scenesError }
             return list
         }
@@ -83,13 +112,14 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
             calls.append("create \(scene.kind)")
             if let scenesError { throw scenesError }
             created += 1
-            list.append(DirigeraScene(id: "s\(created)", name: DirigeraSafetyScene.namePrefix + "\(scene.kind)", safety: scene))
+            list.append(DirigeraScene(id: "s\(created)", name: scene.name, safety: scene))
         }
     }
 
     func deleteScene(id: String) async throws {
-        lock.withLock {
+        try lock.withLock {
             calls.append("delete \(id)")
+            if let deleteError { throw deleteError }
             list.removeAll { $0.id == id }
         }
     }
@@ -135,18 +165,19 @@ private final class Rig {
                                          at: readingAt ?? now)
     }
 
+    /// The closures hold the rig: an automation started by a test may still tick after the test returns.
     func make() -> HeaterAutomation {
         HeaterAutomation(defaults: defaults, environment: HeaterAutomation.Environment(
-            hub: { [unowned self] in self.hubAvailable ? self.hub : nil },
-            outletID: { [unowned self] in self.outletID },
+            hub: { self.hubAvailable ? self.hub : nil },
+            outletID: { self.outletID },
             meterID: { "meter_1" },
-            reading: { [unowned self] id in id == self.sensor ? self.reading : nil },
+            reading: { id in id == self.sensor ? self.reading : nil },
             outdoorTemperature: { 6.0 },
-            isPresent: { [unowned self] in self.present },
-            readNow: { [unowned self] id in self.reads.append(id) },
-            hubFailed: { [unowned self] error in self.hubFailures.append(error) },
-            store: { [unowned self] in self.store },
-            now: { [unowned self] in self.now },
+            isPresent: { self.present },
+            readNow: { id in self.reads.append(id) },
+            hubFailed: { error in self.hubFailures.append(error) },
+            store: { self.store },
+            now: { self.now },
             calendar: calendar
         ))
     }
@@ -189,7 +220,14 @@ struct HeaterAutomationTests {
             try await lateSleepSwitchOff()
             try await outletGone()
             try await stopNotifications()
-            print("17 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await stopBeforeTheCommand()
+            try await switchOnAfterTheStop()
+            try await outletChangeWaitsForOff()
+            try await unknownOutletKeepsScenes()
+            try await olderSavedState()
+            try await unrecognizedScene()
+            try await hygiene()
+            print("24 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -628,14 +666,48 @@ struct HeaterAutomationTests {
         rig.hub.failDevice(.deviceNotFound)
         rig.advance(60)
         await automation.tick()
+        try check(automation.state.session != nil, "one answer that the outlet is missing is not enough")
+        rig.advance(60)
+        await automation.tick()
         try check(automation.state.session == nil && rig.recorded.first?.endReason == .outletRemoved,
-                  "closed: \(rig.recorded)")
+                  "closed at the second: \(rig.recorded)")
         try check(automation.problem == DirigeraError.deviceNotFound.errorDescription, "said: \(automation.problem ?? "-")")
+        try check(automation.lastAction?.contains("spegnila a mano") == true, "and what to do: \(automation.lastAction ?? "-")")
 
         let (rig2, automation2) = try await switchedOnRig()
         defer { rig2.cleanUp() }
+        rig2.hub.failDevice(.unreachable)
+        rig2.advance(60)
+        await automation2.tick()
+        try check(automation2.problem != nil, "a problem before forgetting")
         automation2.forgetHub()
-        try check(automation2.state.session == nil && rig2.recorded.first?.endReason == .disabled, "closed when forgetting")
+        try check(automation2.state.session == nil && rig2.recorded.first?.endReason == .hubForgotten && automation2.problem == nil,
+                  "closed when forgetting")
+
+        // The same for a switch-on by hand.
+        for removed in [true, false] {
+            let (rig4, automation4) = try enabledRig()
+            defer { rig4.cleanUp() }
+            rig4.temperature = 21
+            await automation4.tick()
+            rig4.hub.outletIsOn = true
+            for _ in 0..<2 {
+                rig4.advance(60)
+                await automation4.tick()
+            }
+            if removed {
+                rig4.hub.failDevice(.deviceNotFound)
+                for _ in 0..<2 {
+                    rig4.advance(60)
+                    await automation4.tick()
+                }
+            } else {
+                automation4.forgetHub()
+            }
+            try check(automation4.state.manualSince == nil && rig4.recorded.first?.origin == .manual
+                      && rig4.recorded.first?.endReason == (removed ? .outletRemoved : .hubForgotten),
+                      "manual on-period closed: \(rig4.recorded)")
+        }
 
         // No outlet chosen any more during a session: the rule still switches off the one it switched on.
         let (rig3, automation3) = try await switchedOnRig()
@@ -663,6 +735,233 @@ struct HeaterAutomationTests {
         try check(!rig2.hub.outletIsOn && rig2.recorded.first?.endReason == .quit, "quit: \(rig2.recorded)")
     }
 
+    /// Sleep while the rule lists the scenes or reads the meter before switching on: nothing goes on.
+    @MainActor
+    static func stopBeforeTheCommand() async throws {
+        for slowScenes in [true, false] {
+            let (rig, automation) = try enabledRig()
+            defer { rig.cleanUp() }
+            await automation.tick()
+            if slowScenes { rig.hub.delayScenes(seconds: 0.5) } else { rig.hub.delayMeter(seconds: 0.5) }
+            rig.advance(60)
+            let pending = Task { await automation.tick() }
+            try await Task.sleep(nanoseconds: 150_000_000)
+            automation.switchOffBeforeStopping(.sleep, limit: 2)
+            await pending.value
+            try check(!rig.hub.log.contains("switch on") && !rig.hub.outletIsOn && automation.state.session == nil
+                      && rig.recorded.isEmpty, "slow \(slowScenes ? "scenes" : "meter"): nothing on: \(rig.hub.log)")
+        }
+    }
+
+    /// A switch-on that lands after the stop's switch-off, or a stop whose switch-off fails: the heater ends up off.
+    @MainActor
+    static func switchOnAfterTheStop() async throws {
+        // The hub applies the stop's switch-off first, then the switch-on: Termometri switches off again.
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        await automation.tick()
+        rig.hub.delaySwitch(seconds: 0.5, isOn: true)
+        rig.hub.delaySwitch(seconds: 0.05, isOn: false)
+        rig.advance(60)
+        let pending = Task { await automation.tick() }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        automation.switchOffBeforeStopping(.sleep, limit: 2)
+        await pending.value
+        try check(!rig.hub.outletIsOn && rig.recorded.isEmpty && rig.hub.log.last == "landed off", "off at the end: \(rig.hub.log)")
+        try check(automation.state.lastSwitchAt == rig.now, "the stop switched it off now")
+
+        // The stop's switch-off fails: on wake the heater found on is switched off, not adopted as a switch-on by hand.
+        let (rig2, automation2) = try enabledRig()
+        defer { rig2.cleanUp() }
+        await automation2.tick()
+        rig2.hub.delaySwitch(seconds: 0.3, isOn: true)
+        rig2.hub.failSwitch(.unexpectedResponse(503), isOn: false)
+        rig2.advance(60)
+        let pending2 = Task { await automation2.tick() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        automation2.switchOffBeforeStopping(.sleep, limit: 2)
+        await pending2.value
+        try check(rig2.hub.outletIsOn && automation2.state.pendingOff == .sleep, "still on, switch-off pending")
+        rig2.hub.failSwitch(nil)
+        rig2.advance(30 * 60)
+        await automation2.tick()
+        try check(!rig2.hub.outletIsOn && automation2.state.manualSince == nil && automation2.state.pausedUntil == nil
+                  && rig2.recorded.isEmpty, "switched off on wake: \(rig2.hub.log)")
+
+        // The stop's switch-off does not answer in time; the switch-on lands; Termometri switches off again.
+        let (rig3, automation3) = try enabledRig()
+        defer { rig3.cleanUp() }
+        await automation3.tick()
+        rig3.hub.delaySwitch(seconds: 0.4)
+        rig3.advance(60)
+        let pending3 = Task { await automation3.tick() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        automation3.switchOffBeforeStopping(.sleep, limit: 0.05)
+        await pending3.value
+        try await Task.sleep(nanoseconds: 600_000_000)
+        try check(!rig3.hub.outletIsOn && automation3.state.session == nil && rig3.recorded.isEmpty, "off, no session: \(rig3.hub.log)")
+    }
+
+    /// A new outlet is followed only once the old one is seen off; until then its scenes stay.
+    @MainActor
+    static func outletChangeWaitsForOff() async throws {
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        rig.temperature = 21
+        rig.hub.outletIsOn = true
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.count == 2 && automation.state.expectedIsOn == true, "on from the first reading")
+        rig.outletID = "plug_2"
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.allSatisfy { $0.safety?.outletID == "plug_1" } && rig.hub.scenesOnHub.count == 2,
+                  "the old outlet keeps its scenes while on: \(rig.hub.scenesOnHub.map(\.name))")
+        rig.hub.outletIsOn = false
+        rig.advance(60)
+        await automation.tick()
+        rig.advance(60)
+        await automation.tick()
+        let outlets = Set(rig.hub.scenesOnHub.compactMap { $0.safety?.outletID })
+        try check(outlets == ["plug_2"] && rig.hub.scenesOnHub.count == 2, "moved once the old one is off: \(rig.hub.log)")
+        try check(automation.state.pausedUntil == nil && rig.recorded.isEmpty, "no change by hand on either outlet")
+
+        // Nessuna: the old outlet's scenes go once it is off.
+        rig.outletID = nil
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.isEmpty, "no outlet chosen, scenes gone: \(rig.hub.scenesOnHub.map(\.name))")
+    }
+
+    /// An outlet in an unknown state keeps the scenes: unreachable, or not readable.
+    @MainActor
+    static func unknownOutletKeepsScenes() async throws {
+        for unreachable in [true, false] {
+            let rig = try Rig()
+            defer { rig.cleanUp() }
+            rig.hub.add(DirigeraScene(id: "old", name: "Termometri: spegne alle 20:00", safety: .dailyOff(outletID: "plug_1", minute: 1200)))
+            if unreachable { rig.hub.setReachable(false) } else { rig.hub.failDevice(.unexpectedResponse(500)) }
+            let automation = rig.make()
+            await automation.tick()
+            try check(rig.hub.scenesOnHub.map(\.id) == ["old"], "scene kept, outlet \(unreachable ? "unreachable" : "unreadable")")
+        }
+        // Read off once, then unreadable when the scenes would go: they stay.
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        await automation.tick()
+        rig.hub.failDevice(.unexpectedResponse(500))
+        automation.setRule(on: rig.sensor, false)
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.scenesOnHub.count == 2, "a reading that failed is not an outlet off")
+    }
+
+    /// A session saved without the outlet it ran on (an older version) still ends.
+    @MainActor
+    static func olderSavedState() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        _ = automation
+        guard let data = rig.defaults.data(forKey: HeaterAutomation.stateKey),
+              var saved = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HeaterTestFailure(description: "no saved state")
+        }
+        saved["outletID"] = nil
+        saved["outlets"] = nil
+        rig.defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: HeaterAutomation.stateKey)
+        let restarted = rig.make()
+        try check(restarted.state.session != nil, "session restored")
+        rig.temperature = 19.5
+        rig.advance(15 * 60)
+        await restarted.tick()
+        try check(!rig.hub.outletIsOn && rig.recorded.first?.endReason == .temperatureReached, "ended: \(rig.hub.log)")
+    }
+
+    /// A scene under Termometri's name that it no longer recognizes: no copies, a visible problem, nothing on.
+    @MainActor
+    static func unrecognizedScene() async throws {
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        rig.hub.add(DirigeraScene(id: "changed", name: "Termometri: spegne dopo 65 min", safety: nil))
+        for _ in 0..<3 {
+            await automation.tick()
+            rig.advance(60)
+        }
+        try check(rig.hub.log.filter { $0.hasPrefix("create maxDuration") }.isEmpty, "no copy of scene B: \(rig.hub.log)")
+        try check(!rig.hub.outletIsOn && automation.problem?.contains("non riconosce") == true, "said: \(automation.problem ?? "-")")
+        rig.hub.remove(scene: "changed")
+        for _ in 0..<2 {
+            await automation.tick()
+            rig.advance(60)
+        }
+        try check(rig.hub.outletIsOn, "on once it is gone and recreated")
+    }
+
+    /// State left clean by every path.
+    @MainActor
+    static func hygiene() async throws {
+        // A failed switch-on leaves nothing on its way: a stop afterwards sends nothing.
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        await automation.tick()
+        rig.hub.failSwitch(.unreachable)
+        rig.advance(60)
+        await automation.tick()
+        rig.hub.clearLog()
+        automation.switchOffBeforeStopping(.sleep)
+        try check(rig.hub.log.isEmpty, "nothing to switch off: \(rig.hub.log)")
+        // Switch-on, then on the same minute a second step: no switch-on right after the scenes were written.
+        let (rig2, automation2) = try enabledRig()
+        defer { rig2.cleanUp() }
+        await automation2.tick()
+        await automation2.tick()
+        try check(!rig2.hub.outletIsOn, "not in the same second as the scene writes")
+        // A timed-out stop, then one that succeeds: nothing pending afterwards, a later change by hand is by hand.
+        let (rig3, automation3) = try await switchedOnRig()
+        defer { rig3.cleanUp() }
+        rig3.hub.delaySwitch(seconds: 0.3, isOn: false)
+        automation3.switchOffBeforeStopping(.sleep, limit: 0.05)
+        rig3.hub.delaySwitch(seconds: 0, isOn: false)
+        try await Task.sleep(nanoseconds: 400_000_000)
+        automation3.switchOffBeforeStopping(.sleep, limit: 2)
+        try check(automation3.state.pendingOff == nil && automation3.state.session == nil, "settled: \(automation3.state)")
+        // A switch-off that fails with the outlet gone counts towards closing.
+        let (rig4, automation4) = try await switchedOnRig()
+        defer { rig4.cleanUp() }
+        rig4.hub.failSwitch(.deviceNotFound, isOn: false)
+        rig4.hub.failDevice(.deviceNotFound)
+        rig4.present = false
+        rig4.advance(60)
+        await automation4.tick()
+        try check(automation4.state.session == nil && rig4.recorded.first?.endReason == .outletRemoved,
+                  "two answers in one minute: \(rig4.recorded)")
+        // Scene errors are retried at the next minute, deletions included.
+        let rig5 = try Rig()
+        defer { rig5.cleanUp() }
+        rig5.hub.add(DirigeraScene(id: "old", name: "Termometri: spegne alle 20:00", safety: .dailyOff(outletID: "plug_1", minute: 1200)))
+        rig5.hub.failDelete(.unreachable)
+        let automation5 = rig5.make()
+        await automation5.tick()
+        rig5.hub.failDelete(nil)
+        rig5.advance(60)
+        await automation5.tick()
+        try check(rig5.hub.scenesOnHub.isEmpty, "deleted at the next minute")
+        // With the rule off and a manual on-period, no hub: the problem is said.
+        let (rig6, automation6) = try enabledRig()
+        defer { rig6.cleanUp() }
+        rig6.temperature = 21
+        await automation6.tick()
+        rig6.hub.outletIsOn = true
+        for _ in 0..<2 {
+            rig6.advance(60)
+            await automation6.tick()
+        }
+        automation6.setRule(on: rig6.sensor, false)
+        rig6.hubAvailable = false
+        rig6.advance(60)
+        await automation6.tick()
+        try check(automation6.problem?.contains("DIRIGERA non disponibile") == true, "said: \(automation6.problem ?? "-")")
+    }
+
     /// The scenes are listed again every ten minutes: one deleted in the IKEA app comes back.
     @MainActor
     static func scenesComeBack() async throws {
@@ -687,9 +986,11 @@ struct HeaterAutomationTests {
         defer { rig.cleanUp() }
         rig.hub.add(DirigeraScene(id: "old", name: "Termometri: spegne alle 20:00", safety: .dailyOff(outletID: "plug_1", minute: 1200)))
         rig.hub.add(DirigeraScene(id: "u1", name: "Buonanotte", safety: nil))
+        // Named like Termometri's and shaped like a safety scene, but for a device Termometri never followed.
+        rig.hub.add(DirigeraScene(id: "lamp", name: "Termometri: lampada", safety: .dailyOff(outletID: "lamp_9", minute: 1200)))
         let automation = rig.make()
         await automation.tick()
-        try check(rig.hub.scenesOnHub.map(\.id) == ["u1"], "leftover removed, user's kept: \(rig.hub.scenesOnHub.map(\.id))")
+        try check(rig.hub.scenesOnHub.map(\.id) == ["u1", "lamp"], "leftover removed, user's kept: \(rig.hub.scenesOnHub.map(\.id))")
         // The outlet is read, to know it is off before its scenes go, but never switched.
         try check(rig.hub.log.contains("device plug_1") && !rig.hub.log.contains { $0.hasPrefix("switch") },
                   "the outlet is not switched with the rule off: \(rig.hub.log)")

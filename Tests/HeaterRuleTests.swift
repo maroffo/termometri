@@ -74,7 +74,11 @@ struct HeaterRuleTests {
             try windowEndingAtMidnight()
             try invalidWindows()
             try boundaries()
-            print("18 test regola superati, nessun hub e nessun Bluetooth.")
+            try sceneBInForce()
+            try pendingOffWithoutSession()
+            try observationEdges()
+            try sceneTimingEdges()
+            print("22 test regola superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test regola non superato: \(error)")
             exit(1)
@@ -386,6 +390,94 @@ struct HeaterRuleTests {
         configuration.onBelow = -.infinity
         configuration.maxOnDuration = .nan
         try check(configuration.onBelow == 10 && configuration.maxOnDuration == 600, "infinities and NaN: \(configuration)")
+    }
+
+    /// Scene B is the one in force when the on-period began: a longer maximum set meanwhile does not move it.
+    static func sceneBInForce() throws {
+        var fresh = HeaterRuleState()
+        fresh.expectedIsOn = false
+        _ = decide(enabled(), &fresh, cold(at: wednesday(9)))
+        try check(fresh.session != nil && fresh.sceneBAfter == 3900, "switch-on remembers scene B: \(fresh)")
+        var state = heating(since: wednesday(9))
+        state.sceneBAfter = 3900
+        var longer = enabled()
+        longer.maxOnDuration = 7200
+        let decision = HeaterPolicy.decide(longer, &state, cold(at: wednesday(10, 5), outlet: false), calendar: rome)
+        try check(decision == HeaterDecision(endedSession: .failsafe), "the old scene B switched it off: \(decision)")
+        try check(state.pausedUntil == nil, "no pause")
+    }
+
+    /// A switch-off before a stop that did not hold, with nothing running: the heater found on is switched off again.
+    static func pendingOffWithoutSession() throws {
+        var state = HeaterRuleState()
+        state.expectedIsOn = false
+        state.pendingOff = .sleep
+        state.lastCommandAt = wednesday(9)
+        let decision = decide(enabled(), &state, cold(at: wednesday(9, 30), outlet: true))
+        try check(decision == HeaterDecision(command: .turnOff(.sleep)), "off again: \(decision)")
+        try check(state.pendingOff == nil && state.manualSince == nil && state.pausedUntil == nil, "not by hand: \(state)")
+        // Found off: the switch-off held.
+        var held = HeaterRuleState()
+        held.expectedIsOn = false
+        held.pendingOff = .sleep
+        _ = decide(enabled(), &held, cold(at: wednesday(9, 30), temperature: 21, outlet: false))
+        try check(held.pendingOff == nil, "settled")
+    }
+
+    /// What a reading leaves behind after the rule acted, and readings without a temperature.
+    static func observationEdges() throws {
+        // Off for presence lost while a disagreeing reading was pending: that reading is not kept for later.
+        var state = heating(since: wednesday(10, 10))
+        _ = decide(enabled(), &state, cold(at: wednesday(10, 15), present: false, outlet: false))
+        try check(state.session == nil && state.mismatchAt == nil, "nothing pending after the switch-off: \(state)")
+        let later = decide(enabled(), &state, cold(at: wednesday(10, 40), temperature: 21, outlet: true))
+        try check(!later.manualChange, "one reading does not confirm a switch-on by hand: \(later)")
+        // The same after the safety scene.
+        var scene = heating(since: wednesday(9))
+        _ = decide(enabled(), &scene, cold(at: wednesday(9, 50), outlet: false))
+        _ = decide(enabled(), &scene, cold(at: wednesday(10, 5), outlet: false))
+        try check(scene.mismatchAt == nil, "nothing pending after the scene: \(scene)")
+        // On from the first reading, by nobody the rule knows: switched off by hand, nothing to close.
+        var foreign = HeaterRuleState()
+        _ = decide(enabled(), &foreign, cold(at: wednesday(9), temperature: 21, outlet: true))
+        _ = decide(enabled(), &foreign, cold(at: wednesday(9, 5), temperature: 21, outlet: false))
+        let off = decide(enabled(), &foreign, cold(at: wednesday(9, 6), temperature: 21, outlet: false))
+        try check(off == HeaterDecision(manualChange: true), "by hand, nothing ended: \(off)")
+        // A switch-off by hand just before midnight, with a window to midnight: ten minutes before switching on again.
+        var allDay = enabled()
+        allDay.window = DailyWindow(startMinute: 0, endMinute: 24 * 60, weekdays: Set(1...7))
+        var late = heating(since: wednesday(23, 30))
+        _ = HeaterPolicy.decide(allDay, &late, cold(at: wednesday(23, 54), outlet: false), calendar: rome)
+        _ = HeaterPolicy.decide(allDay, &late, cold(at: wednesday(23, 55), outlet: false), calendar: rome)
+        let thursday = { (minute: Int) in rome.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: minute))! }
+        try check(HeaterPolicy.decide(allDay, &late, cold(at: thursday(1)), calendar: rome) == HeaterDecision(),
+                  "not at 00:01: \(late)")
+        try check(HeaterPolicy.decide(allDay, &late, cold(at: thursday(5)), calendar: rome) == HeaterDecision(command: .turnOn),
+                  "at 00:05")
+        // A reading time without a temperature is no reading.
+        var blank = heating(since: wednesday(9))
+        let none = decide(enabled(), &blank, HeaterInputs(now: wednesday(9, 20), temperature: nil, temperatureAt: wednesday(9, 20),
+                                                         isPresent: true, outlet: HeaterOutletReading(isOn: true, at: wednesday(9, 20))))
+        try check(none == HeaterDecision(command: .turnOff(.staleReading), endedSession: .staleReading), "no temperature: \(none)")
+    }
+
+    /// The safety scenes' moments, to the second.
+    static func sceneTimingEdges() throws {
+        func offAt(_ date: Date, since start: Date, _ configuration: HeaterRuleConfiguration = enabled()) -> Bool {
+            HeaterPolicy.switchedOffBySafetyScene(since: start, sceneBAfter: nil, at: date, configuration, calendar: rome)
+        }
+        try check(offAt(wednesday(10, 3, 30), since: wednesday(9)) && !offAt(wednesday(10, 3, 29), since: wednesday(9)),
+                  "scene B from 90 s before 10:05")
+        try check(offAt(wednesday(19, 58, 30), since: wednesday(19, 30)) && !offAt(wednesday(19, 58, 29), since: wednesday(19, 30)),
+                  "scene C from 90 s before 20:00")
+        // On at 20:00 sharp: today's scene C has gone, tomorrow's counts.
+        try check(!offAt(wednesday(20, 30), since: wednesday(20)), "on at 20:00, off by hand at 20:30")
+        // A window to midnight: an on-period from 23:00 ends with scene C at midnight.
+        var allDay = enabled()
+        allDay.window = DailyWindow(startMinute: 0, endMinute: 24 * 60, weekdays: Set(1...7))
+        allDay.maxOnDuration = 4 * 3600
+        let afterMidnight = rome.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: 1))!
+        try check(offAt(afterMidnight, since: wednesday(23), allDay), "scene C at midnight")
     }
 
     static func configurationLimits() throws {

@@ -73,11 +73,14 @@ struct ThermometersView: View {
 
     /// Only when there is something to know: the rule keeps the heater on, or cannot do its job.
     private var heaterLine: (text: String, isProblem: Bool)? {
+        var running: String?
         if let session = heater.state.session {
-            return ("Termoventilatore acceso dalle \(session.startedAt.formatted(date: .omitted, time: .shortened))", false)
+            running = "Termoventilatore acceso dalle \(session.startedAt.formatted(date: .omitted, time: .shortened))"
+        } else if let since = heater.state.manualSince {
+            running = "Termoventilatore acceso a mano dalle \(since.formatted(date: .omitted, time: .shortened))"
         }
-        if let since = heater.state.manualSince {
-            return ("Termoventilatore acceso a mano dalle \(since.formatted(date: .omitted, time: .shortened))", false)
+        if let running {
+            return heater.problem.map { ("\(running). \($0)", true) } ?? (running, false)
         }
         if heater.configuration.isEnabled, let problem = heater.problem { return (problem, true) }
         return nil

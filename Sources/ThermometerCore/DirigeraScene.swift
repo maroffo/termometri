@@ -34,9 +34,16 @@ public struct DirigeraSafetyScene: Equatable, Sendable {
         return DirigeraSafetyScene(outletID: outletID, kind: .dailyOff(minute: (minute % day + day) % day))
     }
 
+    /// The name the scene gets on the hub, shown in the IKEA app.
+    public var name: String {
+        switch kind {
+        case .maxDuration(let seconds): return "\(Self.namePrefix)spegne dopo \((seconds + 59) / 60) min"
+        case .dailyOff(let minute): return "\(Self.namePrefix)spegne alle \(Self.clock(minute))"
+        }
+    }
+
     /// The body of POST /v1/scenes.
     func body() throws -> Data {
-        let name: String
         let icon: String
         let trigger: [String: Any]
         let switchOn: Bool
@@ -44,14 +51,12 @@ public struct DirigeraSafetyScene: Equatable, Sendable {
         case .maxDuration(let seconds):
             // Started by the outlet turning on, whoever turned it on. The action keeps it on; at the end of the
             // duration the hub turns it off, and an outlet already off stays off.
-            name = "\(Self.namePrefix)spegne dopo \((seconds + 59) / 60) min"
             icon = "scenes_clean_sparkles"
             trigger = ["type": "event",
                        "trigger": ["days": Self.everyDay, "deviceId": outletID, "filter": ["attribute": ["isOn": true]]],
                        "endTriggerEvent": ["type": "duration", "trigger": ["duration": seconds]]]
             switchOn = true
         case .dailyOff(let minute):
-            name = "\(Self.namePrefix)spegne alle \(Self.clock(minute))"
             icon = "scenes_moon"
             trigger = ["type": "time", "trigger": ["days": Self.everyDay, "time": Self.clock(minute)]]
             switchOn = false
@@ -95,9 +100,13 @@ public struct DirigeraSafetyScene: Equatable, Sendable {
     /// What to create and what to delete so that, among Termometri's scenes, the hub keeps exactly one per wanted
     /// scene. Duplicates and old settings go; the user's own scenes stay, and so does a scene of Termometri changed in
     /// the IKEA app into something that is no longer a safety scene. Create before deleting.
-    public static func changes(current: [DirigeraScene], wanted: [DirigeraSafetyScene])
+    /// With `outlets`, only scenes for those outlets count as Termometri's.
+    public static func changes(current: [DirigeraScene], wanted: [DirigeraSafetyScene], outlets: Set<String>? = nil)
         -> (create: [DirigeraSafetyScene], delete: [String]) {
-        var ours = current.filter { $0.name.hasPrefix(namePrefix) && $0.safety != nil }
+        var ours = current.filter { scene in
+            guard scene.name.hasPrefix(namePrefix), let safety = scene.safety else { return false }
+            return outlets.map { $0.contains(safety.outletID) } ?? true
+        }
         var create: [DirigeraSafetyScene] = []
         for scene in wanted {
             if let index = ours.firstIndex(where: { $0.safety == scene }) {

@@ -182,7 +182,7 @@ La **Regola**, descritta più sotto, accende e spegne la presa secondo un termom
 La sezione mostra lo stato della presa letto all’avvio, dopo l’abbinamento e a ogni
 **Aggiorna**: accesa o spenta e, se la presa misura i consumi, la potenza assorbita, con
 l’ora della lettura. Con la regola attiva lo stato segue la lettura della regola, ogni
-minuto, senza la potenza: premi **Aggiorna** per leggerla. Su macOS 15 e successivi,
+minuto, senza la potenza: premi **Aggiorna** per vederla fino alla lettura successiva. Su macOS 15 e successivi,
 al primo collegamento macOS chiede il permesso di accedere alla rete locale; se
 l’hai negato, concedilo in Impostazioni di Sistema › Privacy e sicurezza › Rete
 locale. La comunicazione resta in casa e non passa dal cloud IKEA.
@@ -288,37 +288,45 @@ controllo successivo. Le ricontrolla anche ogni 10 minuti. Le scene lasciano l�
 quando la presa risulta spenta: se cambi la durata massima durante un’accensione, la
 scena nuova si aggiunge e la vecchia resta fino allo spegnimento; se disattivi la regola,
 le scene restano finché il termoventilatore non è spento. Termometri tocca solo le scene
-il cui nome comincia con “Termometri: ” e che sono ancora scene di sicurezza: le tue
-restano, e così una scena di Termometri rinominata o trasformata nell’app IKEA, che
-diventa tua (Termometri ne crea un’altra). L’ora delle scene è quella del DIRIGERA, che
+il cui nome comincia con “Termometri: ”, che sono ancora scene di sicurezza e che
+riguardano una presa seguita dalla regola: le tue restano, e così una scena di
+Termometri rinominata nell’app IKEA, che diventa tua (Termometri ne crea un’altra). Se
+una scena di Termometri cambia forma ma tiene il nome, Termometri non ne crea copie: la
+sezione chiede di cancellarla dall’app IKEA, e fino ad allora il termoventilatore resta
+spento. Con la regola spenta e la presa accesa o irraggiungibile, Termometri continua a
+leggerla ogni minuto finché non la vede spenta, poi cancella le scene. L’ora delle scene è quella del DIRIGERA, che
 deve avere lo stesso fuso orario del Mac.
 
 Quando il Mac va in stop o si spegne, e quando Termometri si chiude, un’accensione
 della regola, anche appena comandata, viene spenta, aspettando l’hub al massimo 2
 secondi. Se l’hub risponde più tardi, lo spegnimento viene riconosciuto alla lettura
-successiva come quello dello stop; se non arriva, la presa la spegne la scena di
+successiva come quello dello stop; se non è arrivato, o se l’accensione è arrivata dopo,
+la presa trovata accesa viene spenta di nuovo, e intanto la spegne comunque la scena di
 sicurezza. Se Termometri si chiude senza riuscire a spegnerla (hub lento, chiusura
-imprevista), al riavvio un’accensione della regola prosegue da dove era rimasta. Durante
-un’accensione della regola la presa scelta non si cambia. Se la presa sparisce dal
-DIRIGERA, o se dimentichi il DIRIGERA, l’accensione in corso viene chiusa senza
-comandare la presa: se è accesa, la spegne la scena di sicurezza. Le scene restano
-sull’hub dopo aver dimenticato il DIRIGERA: cancellale dall’app IKEA.
+imprevista), al riavvio un’accensione della regola prosegue da dove era rimasta. Con il
+termoventilatore acceso la presa scelta non si cambia; se cambi presa, la regola passa
+alla nuova solo dopo aver visto spenta la vecchia. Se il DIRIGERA risponde due volte di
+fila che la presa non c’è più, l’accensione in corso viene chiusa senza comandarla: il
+DIRIGERA non può più spegnerla, quindi se è accesa spegnila a mano. Se dimentichi il
+DIRIGERA, l’accensione in corso viene chiusa allo stesso modo e, se la presa è accesa, la
+spegne la scena di sicurezza; le scene restano sull’hub: cancellale dall’app IKEA.
 
 Se accendi o spegni la presa a mano, dall’app IKEA o dal pulsante, Termometri se ne
 accorge da due letture e mette la regola in pausa per 2 ore, al massimo fino alla fine
 della fascia. La regola non spegne mai un’accensione fatta a mano, ma la scena di
 sicurezza sì, dopo la durata massima più 5 minuti: quello spegnimento non conta come
 intervento a mano e non rimette in pausa la regola. Il pannello del menu mostra una riga
-quando il termoventilatore è acceso, dalla regola o a mano, e quando la regola non
-riesce a funzionare, per esempio senza DIRIGERA, senza scene di sicurezza o con la
+quando il termoventilatore è acceso, dalla regola o a mano, con l’eventuale problema, e
+quando la regola non riesce a funzionare, per esempio senza DIRIGERA, senza scene di sicurezza o con la
 presa che non risponde.
 
 Mentre la regola è attiva, ogni accensione, della regola o a mano, viene registrata
 nello storico: inizio e fine, motivo dello spegnimento, contatore dei consumi della
-presa e temperature della stanza e del sensore esterno all’inizio e alla fine. Il
-contatore all’inizio è letto prima di accendere; quello alla fine manca quando lo
-spegnimento avviene allo stop o all’uscita, che non aspettano un’altra risposta
-dell’hub. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
+presa e temperature della stanza e del sensore esterno all’inizio e alla fine. Per le
+accensioni della regola il contatore all’inizio è letto prima di accendere, per quelle a
+mano alla lettura che le conferma; quello alla fine manca quando lo spegnimento avviene
+allo stop o all’uscita, che non aspettano un’altra risposta dell’hub, o quando
+l’accensione viene chiusa senza comandare la presa. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
 minuto dopo quella reale. Lo storico servirà a regolare soglie e durata. Termometri
 decide solo mentre è aperto e il Mac è sveglio.
 

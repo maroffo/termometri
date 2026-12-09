@@ -809,6 +809,12 @@ struct DirigeraTests {
         try check(plan.create == [twoHours] && plan.delete == ["s1", "s3", "s4"], "a new duration: \(plan)")
         plan = DirigeraSafetyScene.changes(current: current, wanted: [])
         try check(plan.create.isEmpty && plan.delete == ["s1", "s2", "s3", "s4"], "automation off: \(plan)")
+        // A scene under Termometri's name for a device Termometri never followed is the user's.
+        let lamp = scene("lamp", "Termometri: lampada", .dailyOff(outletID: "lamp_9", minute: 1200))
+        plan = DirigeraSafetyScene.changes(current: current + [lamp], wanted: [hourB, eightC], outlets: [outletID])
+        try check(plan.create.isEmpty && plan.delete == ["s3", "s4"], "only scenes of outlets Termometri followed: \(plan)")
+        plan = DirigeraSafetyScene.changes(current: [lamp], wanted: [], outlets: [outletID, "lamp_9"])
+        try check(plan.delete == ["lamp"], "a followed outlet's scene goes: \(plan)")
         let other = [DirigeraSafetyScene.maxDuration(outletID: "other_1", seconds: 3900), .dailyOff(outletID: "other_1", minute: 1200)]
         plan = DirigeraSafetyScene.changes(current: current, wanted: other)
         try check(plan.create == other && plan.delete == ["s1", "s2", "s3", "s4"], "another outlet: \(plan)")

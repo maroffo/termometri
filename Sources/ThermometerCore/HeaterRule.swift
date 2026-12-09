@@ -132,9 +132,13 @@ public struct HeaterRuleState: Codable, Equatable, Sendable {
     public var mismatchAt: Date?
     /// Since when the heater runs after a switch-on by hand, while it lasts.
     public var manualSince: Date?
-    /// A switch-off sent before sleep or quit whose answer did not come in time: the next reading that finds the
-    /// outlet off ends the session with this reason, not as a change by hand.
+    /// A switch-off sent before sleep or quit that may not have held: the next reading that finds the outlet off ends
+    /// the on-period with this reason, not as a change by hand; one that finds it on, with nothing running, switches
+    /// it off again.
     public var pendingOff: HeaterOffReason?
+    /// How long after the current on-period's start scene B switches the outlet off: the scene in force when it began,
+    /// which stays on the hub until the outlet is off even if the maximum duration changes meanwhile.
+    public var sceneBAfter: TimeInterval?
 
     public init() {}
 }
@@ -172,6 +176,8 @@ public enum HeaterOffReason: String, Codable, Sendable {
     case temperatureReached, outsideWindow, presenceLost, maxDuration, staleReading, sleep, quit, disabled, failsafe, manual
     /// The outlet is no longer on the hub: the on-period is closed without a command.
     case outletRemoved
+    /// The hub was forgotten on this Mac: the on-period is closed without a command.
+    case hubForgotten
 }
 
 public enum HeaterCommand: Equatable, Sendable {
@@ -211,13 +217,22 @@ public enum HeaterPolicy {
             let onSince = state.session?.startedAt ?? state.manualSince
             if outlet.isOn == expected {
                 state.mismatchAt = nil
-                // Still on: a switch-off sent before sleep or quit never reached the outlet.
-                if outlet.isOn { state.pendingOff = nil }
+                // A switch-off sent before a stop either held (off as expected) or never arrived (still on as expected).
+                state.pendingOff = nil
             } else if let command = state.lastCommandAt, outlet.at.timeIntervalSince(command) < Rule.commandGrace {
                 // The hub may still report the state from before our command.
+            } else if outlet.isOn, onSince == nil, let reason = state.pendingOff {
+                // Our switch-off before a stop did not hold, or a switch-on landed after it: off again.
+                state.pendingOff = nil
+                state.lastCommandAt = now
+                state.lastSwitchAt = now
+                state.mismatchAt = nil
+                decision.command = .turnOff(reason)
+                return decision
             } else if !outlet.isOn, let since = onSince,
                       let reason = state.pendingOff
-                        ?? (switchedOffBySafetyScene(since: since, at: outlet.at, configuration, calendar: calendar) ? .failsafe : nil) {
+                        ?? (switchedOffBySafetyScene(since: since, sceneBAfter: state.sceneBAfter, at: outlet.at, configuration,
+                                                     calendar: calendar) ? .failsafe : nil) {
                 // Our own late switch-off, or the hub's safety scene: the on-period ends, nobody touched the outlet.
                 state.session = nil
                 state.manualSince = nil
@@ -231,6 +246,7 @@ public enum HeaterPolicy {
                     // A second, later reading confirms it: switched by hand, at about the first reading.
                     if outlet.isOn {
                         state.manualSince = first
+                        state.sceneBAfter = configuration.maxOnDuration + Rule.sceneExtra
                     } else if onSince != nil {
                         decision.endedSession = .manual
                         state.session = nil
@@ -288,6 +304,7 @@ public enum HeaterPolicy {
               let temperature = inputs.temperature, temperature < configuration.onBelow,
               state.lastSwitchAt.map({ now.timeIntervalSince($0) >= Rule.minimumOff }) ?? true else { return decision }
         state.session = HeaterSession(startedAt: now)
+        state.sceneBAfter = configuration.maxOnDuration + Rule.sceneExtra
         state.expectedIsOn = true
         state.lastCommandAt = now
         state.lastSwitchAt = now
@@ -299,10 +316,10 @@ public enum HeaterPolicy {
     /// The hub's scenes switch the outlet off five minutes after the maximum duration (B) and every day at the end of
     /// the window (C). An outlet found off at or after the first of those moments after `start`, give or take the
     /// margin, was switched off by them.
-    static func switchedOffBySafetyScene(since start: Date, at date: Date, _ configuration: HeaterRuleConfiguration,
-                                         calendar: Calendar) -> Bool {
+    public static func switchedOffBySafetyScene(since start: Date, sceneBAfter: TimeInterval?, at date: Date,
+                                         _ configuration: HeaterRuleConfiguration, calendar: Calendar) -> Bool {
         typealias Rule = HeaterRuleConfiguration
-        let sceneB = start.addingTimeInterval(configuration.maxOnDuration + Rule.sceneExtra)
+        let sceneB = start.addingTimeInterval(sceneBAfter ?? configuration.maxOnDuration + Rule.sceneExtra)
         var sceneC = configuration.window.end(on: start, calendar: calendar)
         if sceneC <= start { sceneC = calendar.date(byAdding: .day, value: 1, to: sceneC) ?? sceneC }
         return date >= sceneB.addingTimeInterval(-Rule.safetyMargin) || date >= sceneC.addingTimeInterval(-Rule.safetyMargin)
