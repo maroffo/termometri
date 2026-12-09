@@ -10,6 +10,10 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
 "$build_dir/ThermometerCoreTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Tests/HeaterRuleTests.swift -o "$build_dir/HeaterRuleTests"
+"$build_dir/HeaterRuleTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
   Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift \
   Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
