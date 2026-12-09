@@ -230,6 +230,19 @@ fida del primo che riceve.
 token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
 dell’hub.
 
+Nella stessa sezione, **Presenza** permette di scegliere il tuo iPhone o Apple Watch.
+Termometri ascolta il loro segnale Bluetooth senza collegarsi; compaiono solo i
+dispositivi del tuo account Apple, con il nome. Sei considerato vicino al Mac quando
+il segnale medio dell’ultimo minuto di almeno un dispositivo scelto raggiunge la
+soglia (predefinita -62 dBm), e non più vicino dopo un ritardo senza dispositivi
+vicini (predefinito 10 minuti). Per scegliere la soglia guarda il segnale mostrato
+mentre sei alla scrivania e poi dalla stanza accanto, e scegli un valore a metà. Un
+Apple Watch in carica sulla scrivania conta come presenza. Dopo un aggiornamento di
+macOS l’identificativo di un dispositivo può cambiare: la sezione lo segnala e
+**Riseleziona** usa quello nuovo. L’ascolto resta attivo finché c’è un dispositivo
+scelto o la sezione è aperta. Per ora la presenza viene solo mostrata: servirà alla
+regola del termoventilatore.
+
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.
 
@@ -246,6 +259,8 @@ a cui appartiene: Termometri manda il token solo a quell’indirizzo e solo se l
 presenta quel certificato. Senza questo elemento il DIRIGERA risulta non abbinato.
 Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una copia di
 indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni avvio.
+Alla voce `presence.v1` ci sono identificativi e nomi dei dispositivi scelti per la
+presenza, la soglia e il ritardo; i segnali non vengono salvati.
 
 Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
 
@@ -268,9 +283,11 @@ Lo script compila l’app, esegue i test, controlla Info.plist e verifica la fir
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
 condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
-abbinamento, scelta della presa).
+abbinamento, scelta della presa) e presenza (media del segnale, soglia, ritardo di assenza,
+scelta dei dispositivi).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi, e per il DIRIGERA anche le preferenze, sono sostituiti in memoria.
+il Portachiavi, e per il DIRIGERA e la presenza anche le preferenze, sono sostituiti
+in memoria; i test della presenza ricevono avvistamenti finti, senza Bluetooth.
 I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
 non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.

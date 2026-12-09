@@ -13,7 +13,7 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>Termometri usa il Bluetooth per leggere temperatura e umidità dai tuoi sensori Xiaomi nelle vicinanze.</string>
+    <string>Termometri usa il Bluetooth per leggere temperatura e umidità dai tuoi sensori Xiaomi nelle vicinanze e, se lo scegli, per capire dal segnale del tuo iPhone o Apple Watch se sei vicino al Mac.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Termometri si collega all’hub IKEA DIRIGERA nella rete di casa per leggere lo stato della presa del termoventilatore.</string>
 </dict>

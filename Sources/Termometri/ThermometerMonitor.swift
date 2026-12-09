@@ -34,6 +34,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     let sharing = PWSSharing()
     let windySharing = PWSSharing(service: .windy)
     let dirigera = DirigeraConnection()
+    let presence = PresenceMonitor()
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
