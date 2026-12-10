@@ -30,11 +30,15 @@ final class HeaterAutomation: ObservableObject {
         var outletID: String?
         /// Every outlet the rule has followed: Termometri deletes safety scenes only for these.
         var outlets: Set<String> = []
+        /// The session closed last, while its end counter settles; kept across a quit, which takes no reading.
+        var meterFollowUp: HeaterMeterFollowUp?
 
-        init(state: HeaterRuleState = HeaterRuleState(), outletID: String? = nil, outlets: Set<String> = []) {
+        init(state: HeaterRuleState = HeaterRuleState(), outletID: String? = nil, outlets: Set<String> = [],
+             meterFollowUp: HeaterMeterFollowUp? = nil) {
             self.state = state
             self.outletID = outletID
             self.outlets = outlets
+            self.meterFollowUp = meterFollowUp
         }
 
         /// State saved by an earlier version lacks the newer keys: they take their defaults.
@@ -43,6 +47,8 @@ final class HeaterAutomation: ObservableObject {
             state = try container.decodeIfPresent(HeaterRuleState.self, forKey: .state) ?? HeaterRuleState()
             outletID = try container.decodeIfPresent(String.self, forKey: .outletID)
             outlets = try container.decodeIfPresent(Set<String>.self, forKey: .outlets) ?? []
+            // A follow-up that cannot be read is dropped alone: losing it costs one end counter, not the rule's state.
+            meterFollowUp = (try? container.decodeIfPresent(HeaterMeterFollowUp.self, forKey: .meterFollowUp)) ?? nil
         }
     }
 
@@ -70,6 +76,9 @@ final class HeaterAutomation: ObservableObject {
     private let defaults: UserDefaults
     private let environment: Environment
     private var outlets: Set<String>
+    private var meterFollowUp: HeaterMeterFollowUp?
+    /// Readings in a row that found the follow-up's meter missing from the hub.
+    private var meterMissingReads = 0
     private var sceneCheck: (wanted: [DirigeraSafetyScene], at: Date)?
     private var lastSceneWrite: Date?
     /// Readings in a row that found the outlet missing from the hub.
@@ -100,6 +109,7 @@ final class HeaterAutomation: ObservableObject {
         outletID = saved.outletID
         // State saved before `outlets` was kept has only the followed outlet.
         outlets = saved.outlets.union(saved.outletID.map { [$0] } ?? [])
+        meterFollowUp = saved.meterFollowUp
     }
 
     /// The minute timer, and the switch-off before sleep, shutdown and quit.
@@ -184,6 +194,8 @@ final class HeaterAutomation: ObservableObject {
     /// switch-on on its way stops or is undone. The heater, if on, is switched off by the hub's scene B.
     func forgetHub() {
         endLocally(.hubForgotten)
+        // Without a hub nothing would see the heater switched on by hand: a counter still settling is given up.
+        if let followUp = meterFollowUp { endFollowUp(followUp) }
         problem = nil
     }
 
@@ -235,8 +247,13 @@ final class HeaterAutomation: ObservableObject {
         // starts from a fresh reading.
         if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
-        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
-        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
+        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything. Without the
+        // minute reads a switch-on by hand would go unseen, so a counter still settling is given up: the session keeps
+        // the end it has.
+        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else {
+            if let followUp = meterFollowUp { endFollowUp(followUp) }
+            return
+        }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
                 problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento in Impostazioni › DIRIGERA."
@@ -250,6 +267,9 @@ final class HeaterAutomation: ObservableObject {
         } else {
             outletIsOn = nil
         }
+        // While the reading is still the followed outlet's, before a move to another one, and before deciding: a
+        // switch-on in this step would put the heater's draw on the counter.
+        await settleMeter(hub: hub)
         // Another outlet chosen: the rule moves there once nothing runs on the old one and it is seen off, or gone.
         if outletID != chosen, !isOpen, outletIsOn == false || missingReads >= 2 {
             outletID = nil
@@ -486,13 +506,15 @@ final class HeaterAutomation: ObservableObject {
         commit(next)
         outletIsOn = false
         let reading = configuration.sensorID.flatMap(environment.reading)
-        // No meter reading here: there is no time to wait for the hub again.
+        // No meter reading here: there is no time to wait for the hub again. The steps after the wake or the restart
+        // try to read it while the outlet stays off: see HeaterMeterFollowUp.
         let conditions = HeaterSessionRecord.Conditions(energy: nil, indoor: reading?.temperature,
                                                         outdoor: environment.outdoorTemperature())
         record {
             try $0.closeHeaterSession(outletID: outletID, startedAt: session.startedAt, at: now, reason: reason,
                                       conditions: conditions)
         }
+        followMeter(outletID: outletID, startedAt: session.startedAt, closedAt: now)
         lastAction = "Spento alle \(clock(now)): \(Self.describe(reason))."
     }
 
@@ -553,6 +575,64 @@ final class HeaterAutomation: ObservableObject {
             try $0.closeHeaterSession(outletID: outletID, startedAt: startedAt, at: date, reason: reason,
                                       conditions: conditions)
         }
+        followMeter(outletID: outletID, startedAt: startedAt, closedAt: date)
+    }
+
+    /// The end counter of a session just closed is read again while it settles, from the chosen outlet's meter: for a
+    /// session on the outlet chosen before, none, as in `meterEnergy`.
+    private func followMeter(outletID: String, startedAt: Date, closedAt: Date) {
+        guard outletID == environment.outletID(), let meterID = environment.meterID() else { return }
+        meterFollowUp = HeaterMeterFollowUp(outletID: outletID, meterID: meterID, startedAt: startedAt, closedAt: closedAt)
+        meterMissingReads = 0
+        save()
+    }
+
+    /// Reads the meter again for the session closed last and keeps a counter that grew as its end. Anything open on
+    /// the outlet ends it: a session, a switch-on by hand, or a switch-on cut short by sleep or quit, which may have
+    /// drawn for a moment.
+    private func settleMeter(hub: any DirigeraHubAPI) async {
+        guard let followUp = meterFollowUp else { return }
+        switch followUp.step(at: environment.now(), outlet: outletID, outletIsOn: outletIsOn, isOpen: isOpen) {
+        case .wait:
+            return
+        case .drop:
+            endFollowUp(followUp)
+        case .read(let last):
+            let meter: DirigeraDevice
+            do {
+                meter = try await hub.device(id: followUp.meterID)
+            } catch DirigeraError.deviceNotFound {
+                // The meter left the hub, for example after pairing it again, once two readings in a row say so, as for
+                // the outlet: no later step would find it.
+                meterMissingReads += 1
+                if meterMissingReads >= 2 { endFollowUp(followUp) }
+                return
+            } catch {
+                // A hub that did not answer: a later step tries again.
+                meterMissingReads = 0
+                return
+            }
+            meterMissingReads = 0
+            // A meter the hub cannot reach may report an old counter: a later step tries again.
+            guard meter.isReachable, let energy = meter.totalEnergy, meterFollowUp == followUp,
+                  let store = environment.store() else { return }
+            do {
+                if try store.settleHeaterSessionEnergy(outletID: followUp.outletID, startedAt: followUp.startedAt,
+                                                       energy: energy) {
+                    sessionsRevision += 1
+                }
+            } catch {
+                problem = "Impossibile salvare l’accensione del termoventilatore nello storico."
+                return
+            }
+            if last { endFollowUp(followUp) }
+        }
+    }
+
+    private func endFollowUp(_ followUp: HeaterMeterFollowUp) {
+        guard meterFollowUp == followUp else { return }
+        meterFollowUp = nil
+        save()
     }
 
     private func measure(hub: any DirigeraHubAPI, outletID: String) async -> HeaterSessionRecord.Conditions {
@@ -585,7 +665,8 @@ final class HeaterAutomation: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(Saved(state: state, outletID: outletID, outlets: outlets)) {
+        if let data = try? JSONEncoder().encode(Saved(state: state, outletID: outletID, outlets: outlets,
+                                                     meterFollowUp: meterFollowUp)) {
             defaults.set(data, forKey: Self.stateKey)
         }
     }

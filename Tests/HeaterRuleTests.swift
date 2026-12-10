@@ -78,11 +78,38 @@ struct HeaterRuleTests {
             try pendingOffWithoutSession()
             try observationEdges()
             try sceneTimingEdges()
-            print("22 test regola superati, nessun hub e nessun Bluetooth.")
+            try meterFollowUp()
+            print("23 test regola superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test regola non superato: \(error)")
             exit(1)
         }
+    }
+
+    /// After a close, the meter is read again while the outlet stays off: every step for ten minutes, or once after a
+    /// longer absence within a day; never with the heater on, on another outlet or with the state unknown.
+    static func meterFollowUp() throws {
+        let closed = wednesday(10)
+        let followUp = HeaterMeterFollowUp(outletID: "plug_1", meterID: "meter_1", startedAt: wednesday(9, 40), closedAt: closed)
+        func step(_ seconds: TimeInterval, outlet: String? = "plug_1", isOn: Bool? = false, isOpen: Bool = false)
+            -> HeaterMeterFollowUp.Step {
+            followUp.step(at: closed.addingTimeInterval(seconds), outlet: outlet, outletIsOn: isOn, isOpen: isOpen)
+        }
+        try check(HeaterMeterFollowUp.settle == 600 && HeaterMeterFollowUp.expiry == 86_400, "ten minutes, one day")
+        try check(step(0) == .read(last: false) && step(60) == .read(last: false) && step(599) == .read(last: false),
+                  "read again every step for ten minutes")
+        try check(step(600) == .read(last: true) && step(8 * 3600) == .read(last: true) && step(86_399) == .read(last: true),
+                  "from ten minutes on, one last reading: after a wake or a restart too")
+        try check(step(86_400) == .drop && step(3 * 86_400) == .drop, "a day later the heater may have run by hand meanwhile")
+        try check(step(-60) == .read(last: true), "a clock moved back: one last reading")
+        try check(step(60, isOn: nil) == .wait, "the outlet's state unknown: wait")
+        try check(step(60, isOn: true) == .drop, "the heater on again: the counter now holds other consumption")
+        try check(step(60, isOpen: true) == .drop, "an on-period running: the same")
+        try check(step(60, outlet: "plug_2") == .drop && step(60, outlet: nil) == .drop,
+                  "another outlet followed, or none: not this session's meter")
+        try check(step(86_400, isOn: nil) == .drop, "expired even with the state unknown")
+        let decoded = try JSONDecoder().decode(HeaterMeterFollowUp.self, from: JSONEncoder().encode(followUp))
+        try check(decoded == followUp, "saved and read back across a restart")
     }
 
     static func turnsOnWhenEverythingHolds() throws {

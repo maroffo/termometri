@@ -253,6 +253,24 @@ public final class HistoryStore {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
     }
 
+    /// A later reading of the meter for a closed session with a start counter. It becomes the end counter only if it is
+    /// not below the start and above the end recorded so far: a counter that went back changes nothing. Returns whether
+    /// the end counter changed.
+    public func settleHeaterSessionEnergy(outletID: String, startedAt: Date, energy: Double) throws -> Bool {
+        let statement = try prepare("""
+            UPDATE heater_sessions
+            SET end_energy = ?1
+            WHERE outlet_id = ?2 AND started_at = ?3 AND ended_at IS NOT NULL AND start_energy IS NOT NULL
+              AND ?1 >= start_energy AND (end_energy IS NULL OR ?1 > end_energy)
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, energy))
+        try check(sqlite3_bind_text(statement, 2, outletID, -1, transient))
+        try check(sqlite3_bind_double(statement, 3, startedAt.timeIntervalSince1970))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
+    }
+
     /// Sessions started at `date` or later, oldest first.
     public func heaterSessions(since date: Date) throws -> [HeaterSessionRecord] {
         let statement = try prepare("""

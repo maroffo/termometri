@@ -18,12 +18,15 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
     private let lock = NSLock()
     private var on: [String: Bool] = [:]
     private var energy = 12.5
+    /// The counter of `meter_2`, another outlet's meter.
+    private let secondEnergy = 340.0
     private var list: [DirigeraScene] = []
     private var created = 0
     private var calls: [String] = []
     private var switchErrors: [Bool: DirigeraError] = [:]
     private var switchDelays: [Bool: UInt64] = [:]
     private var deviceError: DirigeraError?
+    private var meterError: DirigeraError?
     private var scenesError: DirigeraError?
     private var deleteError: DirigeraError?
     private var scenesDelay: UInt64 = 0
@@ -56,6 +59,8 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
         }
     }
     func failDevice(_ error: DirigeraError?) { lock.withLock { deviceError = error } }
+    /// Only the meter fails; the outlet still answers.
+    func failMeter(_ error: DirigeraError?) { lock.withLock { meterError = error } }
     func failScenes(_ error: DirigeraError?) { lock.withLock { scenesError = error } }
     func failDelete(_ error: DirigeraError?) { lock.withLock { deleteError = error } }
     func delayScenes(seconds: Double) { lock.withLock { scenesDelay = UInt64(seconds * 1_000_000_000) } }
@@ -76,9 +81,13 @@ private final class FakeHeaterHub: DirigeraHubAPI, @unchecked Sendable {
         if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         return try lock.withLock {
             if let deviceError { throw deviceError }
-            if id == "meter_1" {
-                return DirigeraDevice(id: id, type: "electricalSensor", name: "Stufa", relationID: "plug", isReachable: true,
-                                      isOn: nil, activePower: on["plug_1"] == true ? 900 : 0, totalEnergy: energy)
+            if id == "meter_1" || id == "meter_2" {
+                if let meterError { throw meterError }
+                let plug = id == "meter_1" ? "plug_1" : "plug_2"
+                return DirigeraDevice(id: id, type: "electricalSensor", name: "Stufa", relationID: "plug",
+                                      isReachable: !unreachable.contains(id), isOn: nil,
+                                      activePower: on[plug] == true ? 900 : 0,
+                                      totalEnergy: id == "meter_1" ? energy : secondEnergy)
             }
             return DirigeraDevice(id: id, type: "outlet", name: "Stufa", relationID: "plug", isReachable: !unreachable.contains(id),
                                   isOn: on[id] ?? false, activePower: nil, totalEnergy: nil)
@@ -141,6 +150,7 @@ private final class Rig {
     var readingAt: Date?
     var present = true
     var outletID: String? = "plug_1"
+    var meterID: String? = "meter_1"
     var hubAvailable = true
     var reads: [UUID] = []
     var hubFailures: [DirigeraError] = []
@@ -173,7 +183,7 @@ private final class Rig {
         HeaterAutomation(defaults: defaults, environment: HeaterAutomation.Environment(
             hub: { self.hubAvailable ? self.hub : nil },
             outletID: { self.outletID },
-            meterID: { "meter_1" },
+            meterID: { self.meterID },
             reading: { id in id == self.sensor ? self.reading : nil },
             outdoorTemperature: { 6.0 },
             isPresent: { self.present },
@@ -241,7 +251,23 @@ struct HeaterAutomationTests {
             try await leadingSensorMenu()
             try await sessionsSignal()
             try await meterOfTheChosenOutlet()
-            print("35 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await quitSessionMeteredAfterRestart()
+            try await endCounterSettles()
+            try await sleepSessionMeteredAtWake()
+            try await followUpStopsWhenOnAgain()
+            try await followUpWaitsAndExpires()
+            try await restartBeforeDeviceList()
+            try await followUpRetriesTheMeter()
+            try await nextSessionNotTaken()
+            try await disabledRuleGivesUpTheCounter()
+            try await outletBackBeforeMove()
+            try await meterGoneFromHub()
+            try await lateReportBeforeMove()
+            try await forgottenHubGivesUpTheCounter()
+            try await outletUnchosenGivesUpTheCounter()
+            try await interruptedSwitchOnNotTaken()
+            try await meterMissingInARow()
+            print("51 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -480,7 +506,7 @@ struct HeaterAutomationTests {
         try check(off < delete, "the heater goes off before its safety scenes go: \(log)")
         try check(rig.hub.scenesOnHub.map(\.id) == ["u1"], "only the user's scene stays")
 
-        // Disabled and clean: the next minutes do not touch the hub.
+        // Disabled and clean: the next minutes do not touch the hub, not even to read the counter again.
         rig.hub.clearLog()
         rig.advance(60)
         await automation.tick()
@@ -639,6 +665,447 @@ struct HeaterAutomationTests {
         let session = rig.recorded.first
         try check(session?.endedAt != nil && session?.end?.energy == nil,
                   "closed on the old outlet without the new outlet's counter: \(rig.recorded)")
+    }
+
+    /// The close before quitting has no time for the meter: the first reading after the restart, with the heater off,
+    /// gives the session its end counter.
+    @MainActor
+    static func quitSessionMeteredAfterRestart() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        rig.hub.meter = 12.6
+        automation.switchOffBeforeStopping(.quit, limit: 2)
+        try check(rig.recorded.first?.endReason == .quit && rig.recorded.first?.end?.energy == nil,
+                  "closed for quit without a counter: \(rig.recorded)")
+
+        // The outlet's late report reaches the hub while the app is closed.
+        rig.hub.meter = 12.62
+        rig.advance(3 * 60)
+        let restarted = rig.make()
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == 12.62,
+                  "end counter from the first reading after the restart: \(rig.recorded)")
+    }
+
+    /// After a switch-off the meter is read again every minute while the heater stays off: the outlet's late report
+    /// raises the end counter. Ten minutes after the close the meter is left alone; the charts reload only on a change.
+    @MainActor
+    static func endCounterSettles() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        let closed = rig.now
+        try check(rig.recorded.first?.end?.energy == 12.65, "read at the switch-off: \(rig.recorded)")
+        let revision = automation.sessionsRevision
+
+        rig.hub.clearLog()
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.log.contains("device meter_1") && automation.sessionsRevision == revision,
+                  "read again, the same counter: no reload: \(rig.hub.log)")
+        rig.hub.meter = 12.67
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.recorded.first?.end?.energy == 12.67 && automation.sessionsRevision == revision + 1,
+                  "the late report raises the end counter, and the charts reload: \(rig.recorded)")
+        rig.hub.meter = 12.68
+        rig.now = closed.addingTimeInterval(HeaterMeterFollowUp.settle)
+        rig.readingAt = rig.now
+        await automation.tick()
+        try check(rig.recorded.first?.end?.energy == 12.68, "the last reading, ten minutes after the close: \(rig.recorded)")
+        rig.hub.meter = 12.9
+        rig.hub.clearLog()
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.recorded.first?.end?.energy == 12.68 && !rig.hub.log.contains("device meter_1"),
+                  "then the meter is left alone: \(rig.hub.log)")
+    }
+
+    /// The switch-off before sleep takes no counter. The first step after the wake, hours later, reads it once, before
+    /// the rule may switch the heater on again: the new session starts from the same counter.
+    @MainActor
+    static func sleepSessionMeteredAtWake() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.sleep, limit: 2)
+        try check(rig.recorded.first?.endReason == .sleep && rig.recorded.first?.end?.energy == nil,
+                  "no counter before sleep: \(rig.recorded)")
+        rig.hub.meter = 12.61
+        rig.hub.clearLog()
+        rig.advance(8 * 3600)
+        await automation.tick()
+        let log = rig.hub.log
+        try check(rig.recorded.first?.end?.energy == 12.61, "the counter read at the wake: \(rig.recorded)")
+        guard let read = log.firstIndex(of: "device meter_1"), let on = log.firstIndex(of: "switch on") else {
+            throw HeaterTestFailure(description: "a reading and a new switch-on expected: \(log)")
+        }
+        try check(read < on && rig.recorded.count == 2 && rig.recorded[1].start.energy == 12.61,
+                  "read before the switch-on: \(log) \(rig.recorded)")
+    }
+
+    /// The heater switched on by hand while the counter settles: the counter now holds that consumption too, so the
+    /// closed session keeps the end it had, also once the heater is off again.
+    @MainActor
+    static func followUpStopsWhenOnAgain() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        rig.hub.outletIsOn = true
+        rig.hub.meter = 12.8
+        rig.advance(60)
+        await automation.tick()
+        rig.hub.outletIsOn = false
+        for _ in 0..<3 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(rig.recorded.first?.end?.energy == 12.65 && rig.recorded.first?.endReason == .temperatureReached,
+                  "the closed session keeps its end: \(rig.recorded)")
+    }
+
+    /// After a quit, a hub that does not answer only delays the reading; a restart more than a day after the close
+    /// leaves the session without an end counter, since the heater may have run by hand meanwhile.
+    @MainActor
+    static func followUpWaitsAndExpires() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.quit, limit: 2)
+        rig.temperature = 19.5
+        rig.hub.meter = 12.61
+        rig.hub.failDevice(.unreachable)
+        rig.advance(30 * 60)
+        let restarted = rig.make()
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == nil, "no answer, no counter: \(rig.recorded)")
+        rig.hub.failDevice(nil)
+        rig.advance(60)
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == 12.61, "read once the hub answers: \(rig.recorded)")
+
+        let (late, lateAutomation) = try await switchedOnRig()
+        defer { late.cleanUp() }
+        late.advance(5 * 60)
+        lateAutomation.switchOffBeforeStopping(.quit, limit: 2)
+        late.temperature = 19.5
+        late.hub.meter = 14
+        late.hub.clearLog()
+        late.advance(HeaterMeterFollowUp.expiry + 3600)
+        let lateRestart = late.make()
+        await lateRestart.tick()
+        late.advance(60)
+        await lateRestart.tick()
+        try check(late.recorded.first?.end?.energy == nil && !late.hub.log.contains("device meter_1"),
+                  "a day later the meter is not read for it: \(late.hub.log)")
+    }
+
+    /// At a restart the hub's device list may not be back yet, so the chosen outlet has no meter: the follow-up reads the
+    /// meter it kept from the close, before the rule switches the heater on again in the same step.
+    @MainActor
+    static func restartBeforeDeviceList() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.quit, limit: 2)
+        rig.hub.meter = 12.61
+        rig.meterID = nil
+        rig.hub.clearLog()
+        rig.advance(22 * 3600)
+        let restarted = rig.make()
+        await restarted.tick()
+        let log = rig.hub.log
+        try check(rig.recorded.first?.end?.energy == 12.61, "the kept meter is read: \(log) \(rig.recorded)")
+        guard let read = log.firstIndex(of: "device meter_1"), let on = log.firstIndex(of: "switch on") else {
+            throw HeaterTestFailure(description: "a reading and a new switch-on expected: \(log)")
+        }
+        try check(read < on, "read before the switch-on: \(log)")
+    }
+
+    /// A meter that does not answer, or that the hub cannot reach and so reports an old counter, while the outlet answers
+    /// off: nothing is taken, and the next step tries again.
+    @MainActor
+    static func followUpRetriesTheMeter() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.quit, limit: 2)
+        rig.temperature = 19.5
+        rig.hub.meter = 12.61
+        rig.hub.failMeter(.unreachable)
+        rig.advance(30 * 60)
+        let restarted = rig.make()
+        await restarted.tick()
+        try check(rig.hub.log.contains("device plug_1") && rig.recorded.first?.end?.energy == nil,
+                  "the outlet answers, the meter does not: \(rig.recorded)")
+        rig.hub.failMeter(nil)
+        rig.hub.setReachable(false, id: "meter_1")
+        rig.advance(60)
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == nil, "an unreachable meter's counter is not taken: \(rig.recorded)")
+        rig.hub.setReachable(true, id: "meter_1")
+        rig.advance(60)
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == 12.61, "read once the meter answers: \(rig.recorded)")
+    }
+
+    /// A follow-up still waiting for its meter when the rule starts another session: the counter then holds the new
+    /// session's draw, even once that is switched off by hand, so the earlier session is left without an end counter.
+    @MainActor
+    static func nextSessionNotTaken() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        let first = rig.now
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.sleep, limit: 2)
+        rig.hub.failMeter(.unreachable)
+        rig.advance(8 * 3600)
+        await automation.tick()
+        try check(rig.hub.outletIsOn && automation.state.session != nil, "on again at the wake: \(rig.hub.log)")
+        rig.hub.outletIsOn = false
+        rig.hub.failMeter(nil)
+        rig.hub.meter = 12.9
+        rig.advance(60)
+        await automation.tick()
+        rig.advance(60)
+        await automation.tick()
+        let earlier = rig.recorded.first { $0.startedAt == first }
+        try check(earlier?.endReason == .sleep && earlier?.end?.energy == nil,
+                  "the earlier session does not take the next one's draw: \(rig.recorded)")
+    }
+
+    /// Turning the rule off gives up a counter still settling: the minute reads stop, so a switch-on by hand meanwhile
+    /// would go unseen. Turned on again later, the closed session keeps the end it had.
+    @MainActor
+    static func disabledRuleGivesUpTheCounter() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.hub.meter = 12.65
+        automation.setRule(on: rig.sensor, false)
+        await automation.tick()
+        try check(rig.recorded.first?.endReason == .disabled && rig.recorded.first?.end?.energy == 12.65,
+                  "closed with its switch-off counter: \(rig.recorded)")
+        rig.advance(60)
+        await automation.tick()
+        // The heater on and off again by hand while the rule is off: the app does not see it.
+        rig.hub.meter = 14.0
+        rig.temperature = 19.5
+        rig.advance(3 * 3600)
+        automation.setRule(on: rig.sensor, true)
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(rig.recorded.first?.end?.energy == 12.65,
+                  "the counter from the time the rule was off is not taken: \(rig.recorded)")
+    }
+
+    /// A session closed while another outlet is chosen gets no follow-up, so it never takes that outlet's meter, even if
+    /// the first outlet is chosen again before the rule has moved.
+    @MainActor
+    static func outletBackBeforeMove() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.outletID = "plug_2"
+        rig.meterID = "meter_2"
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.recorded.first?.endedAt != nil && rig.recorded.first?.end?.energy == nil,
+                  "closed on the old outlet without a counter: \(rig.recorded)")
+        rig.outletID = "plug_1"
+        rig.meterID = "meter_1"
+        rig.temperature = 19.5
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(rig.recorded.first?.end?.energy == nil, "never the other outlet's counter: \(rig.recorded)")
+    }
+
+    /// A meter the hub says is missing twice in a row, as for the outlet, ends the follow-up: it is not asked for again
+    /// every minute for a day. A single such answer is not enough.
+    @MainActor
+    static func meterGoneFromHub() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(5 * 60)
+        automation.switchOffBeforeStopping(.quit, limit: 2)
+        rig.temperature = 19.5
+        rig.hub.failMeter(.deviceNotFound)
+        rig.advance(30 * 60)
+        let restarted = rig.make()
+        await restarted.tick()
+        rig.hub.failMeter(nil)
+        rig.hub.meter = 12.61
+        rig.advance(60)
+        await restarted.tick()
+        try check(rig.recorded.first?.end?.energy == 12.61, "one missing answer, then read: \(rig.recorded)")
+
+        let (gone, goneAutomation) = try await switchedOnRig()
+        defer { gone.cleanUp() }
+        gone.advance(5 * 60)
+        goneAutomation.switchOffBeforeStopping(.quit, limit: 2)
+        gone.temperature = 19.5
+        gone.hub.failMeter(.deviceNotFound)
+        gone.advance(30 * 60)
+        let goneRestart = gone.make()
+        for _ in 0..<2 {
+            await goneRestart.tick()
+            gone.advance(60)
+        }
+        gone.hub.failMeter(nil)
+        gone.hub.clearLog()
+        await goneRestart.tick()
+        try check(!gone.hub.log.contains("device meter_1") && gone.recorded.first?.end?.energy == nil,
+                  "missing twice in a row, not asked again: \(gone.hub.log)")
+    }
+
+    /// "Missing twice in a row" means with nothing in between: a reading that answers, or a new follow-up, starts the
+    /// count again.
+    @MainActor
+    static func meterMissingInARow() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        func minute(missing: Bool, meter: Double, outletOn: Bool = false) async {
+            rig.hub.failMeter(missing ? .deviceNotFound : nil)
+            rig.hub.meter = meter
+            rig.hub.outletIsOn = outletOn
+            rig.advance(60)
+            await automation.tick()
+        }
+        // Missing, read, missing again: not twice in a row, so the meter is still read.
+        await minute(missing: true, meter: 12.65)
+        await minute(missing: false, meter: 12.66)
+        await minute(missing: true, meter: 12.66)
+        await minute(missing: false, meter: 12.67)
+        try check(rig.recorded.first?.end?.energy == 12.67, "a reading in between starts the count again: \(rig.recorded)")
+
+        // Missing once more, then switched on and off by hand: the manual session's follow-up starts its own count.
+        await minute(missing: true, meter: 12.67)
+        await minute(missing: false, meter: 12.70, outletOn: true)
+        await minute(missing: false, meter: 12.70, outletOn: true)
+        await minute(missing: false, meter: 12.80)
+        await minute(missing: false, meter: 12.80)
+        let manual = rig.recorded.last
+        try check(rig.recorded.count == 2 && manual?.origin == .manual && manual?.end?.energy == 12.80,
+                  "manual session closed with its counter: \(rig.recorded)")
+        await minute(missing: true, meter: 12.81)
+        await minute(missing: false, meter: 12.81)
+        try check(rig.recorded.last?.end?.energy == 12.81, "one missing answer for the new follow-up: \(rig.recorded)")
+    }
+
+    /// Forgetting the hub gives up a counter still settling: until it is paired again nothing would see a switch-on by
+    /// hand, so the closed session keeps the end it had.
+    @MainActor
+    static func forgottenHubGivesUpTheCounter() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        automation.forgetHub()
+        rig.hubAvailable = false
+        rig.advance(60)
+        await automation.tick()
+        rig.hub.meter = 14.0
+        rig.advance(3 * 3600)
+        rig.hubAvailable = true
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(rig.recorded.first?.end?.energy == 12.65,
+                  "the counter from the time without a hub is not taken: \(rig.recorded)")
+    }
+
+    /// No outlet chosen any more while the counter settles: the minute reads stop, so the follow-up is given up, and
+    /// choosing the outlet again later does not bring it back.
+    @MainActor
+    static func outletUnchosenGivesUpTheCounter() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        rig.outletID = nil
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        rig.hub.meter = 14.0
+        rig.advance(3 * 3600)
+        rig.outletID = "plug_1"
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(rig.recorded.first?.end?.energy == 12.65,
+                  "the counter from the time without an outlet is not taken: \(rig.recorded)")
+    }
+
+    /// A switch-on cut short by sleep while the previous session's counter settles: it may have drawn for a moment, so
+    /// the previous session keeps the end it had.
+    @MainActor
+    static func interruptedSwitchOnNotTaken() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        // The meter stops answering, so the follow-up waits; the room cools and the rule switches on again.
+        rig.hub.failMeter(.unreachable)
+        rig.temperature = 17
+        rig.hub.delaySwitch(seconds: 0.5)
+        rig.advance(15 * 60)
+        let pending = Task { await automation.tick() }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try check(rig.hub.log.contains("switch on"), "the switch-on is on its way: \(rig.hub.log)")
+        automation.switchOffBeforeStopping(.sleep, limit: 2)
+        await pending.value
+        try check(automation.state.session == nil && automation.state.pendingOff == .sleep,
+                  "cut short by sleep: \(automation.state)")
+        rig.hub.delaySwitch(seconds: 0)
+        rig.hub.failMeter(nil)
+        rig.hub.meter = 12.66
+        rig.temperature = 19.5
+        rig.advance(8 * 3600)
+        await automation.tick()
+        try check(rig.recorded.first?.end?.energy == 12.65,
+                  "the cut-short switch-on's draw is not taken: \(rig.recorded)")
+    }
+
+    /// Another outlet chosen right after a close: the step that finds the old outlet off still reads its meter, before
+    /// the rule moves to the new one.
+    @MainActor
+    static func lateReportBeforeMove() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        rig.hub.meter = 12.65
+        await automation.tick()
+        rig.hub.meter = 12.67
+        rig.outletID = "plug_2"
+        rig.meterID = "meter_2"
+        rig.advance(60)
+        await automation.tick()
+        try check(automation.outletID == "plug_2" && rig.recorded.first?.end?.energy == 12.67,
+                  "the old outlet's late report, read before the move: \(rig.recorded)")
     }
 
     @MainActor
@@ -999,7 +1466,7 @@ struct HeaterAutomationTests {
         try check(rig.hub.scenesOnHub.count == 2, "a reading that failed is not an outlet off")
     }
 
-    /// A session saved without the outlet it ran on (an older version) still ends.
+    /// A session saved without the outlet it ran on (an older version), or with a follow-up it cannot read, still ends.
     @MainActor
     static func olderSavedState() async throws {
         let (rig, automation) = try await switchedOnRig()
@@ -1011,6 +1478,7 @@ struct HeaterAutomationTests {
         }
         saved["outletID"] = nil
         saved["outlets"] = nil
+        saved["meterFollowUp"] = "not a follow-up"
         rig.defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: HeaterAutomation.stateKey)
         let restarted = rig.make()
         try check(restarted.state.session != nil, "session restored")
