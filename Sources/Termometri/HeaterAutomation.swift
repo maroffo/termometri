@@ -143,6 +143,18 @@ final class HeaterAutomation: ObservableObject {
         settingsChanged()
     }
 
+    /// The thermometer that leads the rule, nil with the rule off.
+    var leadingSensorID: UUID? { configuration.isEnabled ? configuration.sensorID : nil }
+
+    /// The settings menu: a thermometer moves the rule there and turns it on, none turns it off.
+    func setLeadingSensor(_ sensorID: UUID?) {
+        if let sensorID {
+            setRule(on: sensorID, true)
+        } else if let leading = leadingSensorID {
+            setRule(on: leading, false)
+        }
+    }
+
     func setOnBelow(_ value: Double) {
         configuration.onBelow = value
         settingsChanged()

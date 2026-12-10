@@ -43,6 +43,7 @@ struct ThermometersPanel: View {
     let canRefresh: Bool
     let refresh: () -> Void
     let open: (UUID) -> Void
+    let openSettings: () -> Void
 
     private var featured: SensorGlance? {
         glances.map(\.sensor).featuredOutdoor.flatMap { sensor in glances.first { $0.id == sensor.id } }
@@ -87,6 +88,10 @@ struct ThermometersPanel: View {
                 Spacer(minLength: 4)
                 Button(action: refresh) { Label("Aggiorna", systemImage: "arrow.clockwise") }
                     .disabled(!canRefresh)
+                Button(action: openSettings) { Label("Impostazioni", systemImage: "gearshape") }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut(",")
+                    .help("Impostazioni")
                 Button("Esci") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
             }

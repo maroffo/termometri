@@ -237,7 +237,8 @@ struct HeaterAutomationTests {
             try await sceneListSettles()
             try await scenesWhileOpen()
             try await settledSwitchOn()
-            print("32 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await leadingSensorMenu()
+            print("33 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -514,6 +515,29 @@ struct HeaterAutomationTests {
         try check(log.filter { $0.hasPrefix("create") } == ["create maxDuration(seconds: 5700)"]
                   && log.firstIndex(of: "create maxDuration(seconds: 5700)")! < log.firstIndex { $0.hasPrefix("delete") }!,
                   "new scene B before the old one goes: \(log)")
+    }
+
+    /// The settings menu: a thermometer moves the rule there and turns it on, "none" turns it off and keeps the rest.
+    @MainActor
+    static func leadingSensorMenu() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let automation = rig.make()
+        try check(automation.leadingSensorID == nil, "off by default: no thermometer leads")
+        automation.setLeadingSensor(rig.sensor)
+        try check(automation.leadingSensorID == rig.sensor && automation.configuration.isEnabled,
+                  "a thermometer turns the rule on there")
+        let other = UUID()
+        automation.setLeadingSensor(other)
+        try check(automation.leadingSensorID == other, "another thermometer moves it")
+        automation.setOnBelow(16.5)
+        automation.setLeadingSensor(nil)
+        try check(automation.leadingSensorID == nil && !automation.configuration.isEnabled
+                  && automation.configuration.sensorID == other && automation.configuration.onBelow == 16.5,
+                  "none turns it off and keeps the thermometer and the thresholds")
+        try check(rig.make().leadingSensorID == nil, "the choice is saved")
+        automation.setLeadingSensor(nil)
+        try check(!automation.configuration.isEnabled && automation.configuration.sensorID == other, "none twice changes nothing")
     }
 
     @MainActor

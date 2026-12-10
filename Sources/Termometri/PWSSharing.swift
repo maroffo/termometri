@@ -76,6 +76,13 @@ final class PWSSharing: ObservableObject {
         return true
     }
 
+    /// The thermometer the settings menu starts from: the one last shared while it is still outdoor, else the first outdoor one.
+    func proposedSensor(among sensors: [SensorSnapshot]) -> UUID? {
+        let outdoor = sensors.filter { $0.placement == .outdoor }
+        if let chosen = configuration.sensorID, outdoor.contains(where: { $0.id == chosen }) { return chosen }
+        return outdoor.first?.id
+    }
+
     func disable() {
         cancelPending()
         configuration.isEnabled = false
@@ -89,7 +96,7 @@ final class PWSSharing: ObservableObject {
         let key: String
         do {
             guard let saved = try keys.read(stationID: configuration.stationID), !saved.isEmpty else {
-                message = "Credenziali non trovate. Inseriscile nelle impostazioni di condivisione."
+                message = "Credenziali non trovate. Inseriscile in Impostazioni › \(service.title)."
                 return
             }
             key = saved

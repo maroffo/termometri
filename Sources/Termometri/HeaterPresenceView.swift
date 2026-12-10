@@ -1,4 +1,4 @@
-// ABOUTME: Presence part of the "Termoventilatore" section: choice of iPhone and Apple Watch, signal threshold, absence delay
+// ABOUTME: Presence section of the settings: choice of iPhone and Apple Watch, signal threshold, absence delay
 // ABOUTME: Lists nearby named Apple devices with their live signal and says whether the user counts as near the Mac now
 import SwiftUI
 import ThermometerCore
@@ -8,8 +8,7 @@ struct HeaterPresenceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Presenza").font(.headline)
-            Text("Scegli il tuo iPhone o Apple Watch: Termometri ne ascolta il segnale Bluetooth, senza collegarsi, per capire se sei vicino al Mac. Compaiono i dispositivi Apple vicini che macOS conosce per nome, di solito quelli del tuo account. Con un dispositivo scelto l’ascolto continua anche a finestra chiusa. Un Apple Watch in carica vicino al Mac conta come presenza.")
+            Text("Scegli il tuo iPhone o Apple Watch: Termometri ne ascolta il segnale Bluetooth, senza collegarsi, per capire se sei vicino al Mac. Compaiono i dispositivi Apple vicini che macOS conosce per nome, di solito quelli del tuo account. Con un dispositivo scelto l’ascolto continua anche a impostazioni chiuse. Un Apple Watch in carica vicino al Mac conta come presenza.")
                 .font(.caption).foregroundStyle(.secondary)
             if let message = presence.bluetoothMessage {
                 Text(message).font(.callout).foregroundStyle(.orange)

@@ -1,27 +1,33 @@
-// ABOUTME: Rule part of the "Termoventilatore" section: which thermometer leads, thresholds, maximum duration
+// ABOUTME: Termoventilatore section of the settings: which thermometer leads the rule, thresholds, maximum duration
 // ABOUTME: Shows whether the rule keeps the heater on, its last action with the reason, and what stops it from acting
 import SwiftUI
 import ThermometerCore
 
 struct HeaterRuleView: View {
     @ObservedObject var heater: HeaterAutomation
-    let sensorID: UUID
-    let hasOutlet: Bool
+    @ObservedObject var connection: DirigeraConnection
+    let sensors: [SensorSnapshot]
 
     private var configuration: HeaterRuleConfiguration { heater.configuration }
-    private var leads: Bool { configuration.isEnabled && configuration.sensorID == sensorID }
+    private var hasOutlet: Bool { connection.configuration.outletID != nil }
+    /// The indoor thermometers, and the leading one even if it was set as outdoor since, so the menu shows the choice.
+    private var choices: [SensorSnapshot] {
+        sensors.filter { $0.placement != .outdoor || $0.id == heater.leadingSensorID }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Regola").font(.headline)
-            Toggle("Comanda il termoventilatore con questo termometro",
-                   isOn: Binding(get: { leads }, set: { heater.setRule(on: sensorID, $0) }))
-                .disabled(!hasOutlet && !leads)
+            Picker("Termometro che comanda il termoventilatore",
+                   selection: Binding(get: { heater.leadingSensorID }, set: { heater.setLeadingSensor($0) })) {
+                Text("Nessuno, regola spenta").tag(UUID?.none)
+                ForEach(choices, id: \.id) { sensor in
+                    Text(sensor.displayName).tag(Optional(sensor.id))
+                }
+            }
+            .frame(maxWidth: 480)
+            .disabled(!hasOutlet && heater.leadingSensorID == nil)
             if !hasOutlet {
-                Text("Abbina il DIRIGERA e scegli la presa per attivare la regola.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if configuration.isEnabled, configuration.sensorID != sensorID {
-                Text("Ora la regola segue un altro termometro: attivandola qui passa a questo.")
+                Text("Abbina il DIRIGERA e scegli la presa nella sezione DIRIGERA per attivare la regola.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Stepper(value: Binding(get: { configuration.onBelow }, set: { heater.setOnBelow($0) }),
