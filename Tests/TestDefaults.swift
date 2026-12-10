@@ -1,4 +1,4 @@
-// ABOUTME: Preferences kept in memory for the test executables that build app objects (DIRIGERA, presence)
+// ABOUTME: Preferences kept in memory for the test executables that build app objects (sharing, DIRIGERA, presence, heater)
 // ABOUTME: Nothing reaches cfprefsd or ~/Library/Preferences, so concurrent runs never meet and no file stays behind
 import Foundation
 

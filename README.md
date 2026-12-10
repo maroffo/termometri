@@ -423,8 +423,8 @@ segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termove
 grafici) e automazione (scene prima di accendere, comandi falliti, ripresa dopo un riavvio,
 interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi, e per il DIRIGERA, la presenza e la regola anche le preferenze, sono
-sostituiti in memoria; i test della presenza ricevono avvistamenti finti, senza Bluetooth;
+il Portachiavi e le preferenze sono sostituiti in memoria; i test della presenza ricevono
+avvistamenti finti, senza Bluetooth;
 quelli dell’automazione usano un DIRIGERA finto e uno storico in un file temporaneo.
 I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
 non simulano una lettura Bluetooth riuscita.
