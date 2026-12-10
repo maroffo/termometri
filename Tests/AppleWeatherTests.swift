@@ -124,7 +124,8 @@ struct AppleWeatherTests {
             try await credentialsDuringRequest()
             try await locationFailure()
             try await oneAtATime()
-            print("13 test Apple Meteo superati, nessuna richiesta ad Apple, nessun accesso al Portachiavi reale e nessuna preferenza su disco.")
+            try await startAsksWhenDue()
+            print("14 test Apple Meteo superati, nessuna richiesta ad Apple, nessun accesso al Portachiavi reale e nessuna preferenza su disco.")
         } catch {
             fputs("Test Apple Meteo fallito: \(error)\n", stderr)
             exit(1)
@@ -587,6 +588,20 @@ struct AppleWeatherTests {
             await fixture.weather.locate()
             try check(fixture.weather.configuration.location == nil && fixture.weather.message.contains("non valida"),
                       "Coordinate impossibili rifiutate")
+        }
+    }
+
+    /// Starting asks at once when a request is due, as after a launch in a new hour.
+    @MainActor
+    static func startAsksWhenDue() async throws {
+        try await withWeather { fixture in
+            try await enable(fixture)
+            fixture.clock.now = at(17, 0)
+            fixture.weather.start()
+            try await waitUntil { await fixture.client.completed == 2 && !fixture.weather.isFetching }
+            let calls = await fixture.client.calls
+            try check(calls.count == 2 && calls[1].now == at(17, 0), "All'avvio, nell'ora nuova, una richiesta subito")
+            fixture.weather.disable()
         }
     }
 

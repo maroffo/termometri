@@ -64,8 +64,8 @@ private struct SensorDetailView: View {
     @ViewState private var historyError: String?
 
     private var sensor: SensorSnapshot? { monitor.sensors.first { $0.id == sensorID } }
-    /// The period and placement count here too: the hours are reloaded only after the view has drawn once with a new
-    /// period or placement.
+    /// What the charts draw of Apple Weather, from WeatherKit.layers. The period and placement are checked here as well as
+    /// at reload: the hours are reloaded only after the view has drawn once with a new period or placement.
     private var weatherLayers: WeatherLayers {
         WeatherKit.layers(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor,
                           isEnabled: weather.configuration.isEnabled, hours: weatherHours)

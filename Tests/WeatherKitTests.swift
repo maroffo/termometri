@@ -441,17 +441,20 @@ struct WeatherKitTests {
         try expect(!WeatherKit.hasForecast([], after: now), "Nessuna ora, nessuna previsione")
         let past = [hour(-2), hour(-1)]
         let ahead = past + [hour(1)]
-        let cases: [(HistoryPeriod, Bool, Bool, [WeatherHour], WeatherLayers, String)] = [
-            (.day, true, true, ahead, WeatherLayers(line: true, forecast: true), "Esterno, 24 ore, attivo, con previsione"),
-            (.day, true, true, past, WeatherLayers(line: true, forecast: false), "Solo ore passate: linea senza previsione"),
-            (.day, true, true, [], WeatherLayers(line: false, forecast: false), "Nessuna ora: niente"),
-            (.day, true, false, ahead, WeatherLayers(line: false, forecast: false), "Meteo disattivato: niente"),
-            (.day, false, true, ahead, WeatherLayers(line: false, forecast: false), "Interno: niente"),
-            (.month, true, true, ahead, WeatherLayers(line: false, forecast: false), "30 giorni: niente"),
+        // Plain booleans, not WeatherLayers values, so a mix-up inside WeatherLayers itself shows.
+        let cases: [(HistoryPeriod, Bool, Bool, [WeatherHour], line: Bool, forecast: Bool, String)] = [
+            (.day, true, true, ahead, true, true, "Esterno, 24 ore, attivo, con previsione"),
+            (.day, true, true, past, true, false, "Solo ore passate: linea senza previsione"),
+            (.day, true, true, [hour(-1)], true, false, "Una sola ora: la linea c'è"),
+            (.day, true, true, [hour(-1), hour(-0.25), hour(0)], true, false, "Fino ad adesso compreso: nessuna previsione"),
+            (.day, true, true, [], false, false, "Nessuna ora: niente"),
+            (.day, true, false, ahead, false, false, "Meteo disattivato: niente"),
+            (.day, false, true, ahead, false, false, "Interno: niente"),
+            (.month, true, true, ahead, false, false, "30 giorni: niente"),
         ]
-        for (period, isOutdoor, isEnabled, hours, expected, message) in cases {
+        for (period, isOutdoor, isEnabled, hours, line, forecast, message) in cases {
             let layers = WeatherKit.layers(period: period, end: now, isOutdoor: isOutdoor, isEnabled: isEnabled, hours: hours)
-            try expect(layers == expected, "\(message): \(layers)")
+            try expect(layers.line == line && layers.forecast == forecast, "\(message): \(layers)")
         }
     }
 
