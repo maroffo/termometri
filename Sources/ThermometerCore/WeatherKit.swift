@@ -70,6 +70,17 @@ public struct WeatherHour: Equatable, Sendable {
     }
 }
 
+/// What a history chart draws of Apple Weather: its line, and the 12 forecast hours on the axis.
+public struct WeatherLayers: Equatable, Sendable {
+    public let line: Bool
+    public let forecast: Bool
+
+    public init(line: Bool, forecast: Bool) {
+        self.line = line
+        self.forecast = forecast
+    }
+}
+
 /// A point of the service's line in a chart: a missing hour starts a new segment.
 public struct WeatherLinePoint: Identifiable, Equatable, Sendable {
     public var id: Date { hour.start }
@@ -205,8 +216,8 @@ public enum WeatherKit {
         return true
     }
 
-    /// The time axis of a history chart: the period up to now, plus the forecast hours on a 24-hour chart that shows
-    /// Apple Weather (an outdoor thermometer's, with the weather on).
+    /// The time axis of a history chart: the period up to now, plus the forecast hours on a 24-hour chart when
+    /// `forecast` is set (see `layers`: Apple Weather on, with hours after now).
     public static func chartDomain(period: HistoryPeriod, end: Date, forecast: Bool) -> ClosedRange<Date> {
         let ahead = period == .day && forecast ? forecastAhead : 0
         return period.startDate(relativeTo: end)...end.addingTimeInterval(ahead)
@@ -217,6 +228,14 @@ public enum WeatherKit {
         guard period == .day, isOutdoor else { return nil }
         let domain = chartDomain(period: period, end: end, forecast: true)
         return DateInterval(start: domain.lowerBound, end: domain.upperBound)
+    }
+
+    /// The line on an outdoor thermometer's 24 hours with the weather on and hours to draw; the forecast hours only when
+    /// some hour comes after now.
+    public static func layers(period: HistoryPeriod, end: Date, isOutdoor: Bool, isEnabled: Bool,
+                              hours: [WeatherHour]) -> WeatherLayers {
+        let line = weatherWindow(period: period, end: end, isOutdoor: isOutdoor) != nil && isEnabled && !hours.isEmpty
+        return WeatherLayers(line: line, forecast: line && hasForecast(hours, after: end))
     }
 
     /// Whether the hours reach past now: only then does a chart grow the forecast hours.

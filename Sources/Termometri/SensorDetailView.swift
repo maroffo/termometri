@@ -64,14 +64,14 @@ private struct SensorDetailView: View {
     @ViewState private var historyError: String?
 
     private var sensor: SensorSnapshot? { monitor.sensors.first { $0.id == sensorID } }
-    /// An outdoor thermometer's 24 hours, with the weather on and hours to draw. The period and placement are checked
-    /// here too: the hours are reloaded only after the view has drawn once with a new period or placement.
-    private var showsWeather: Bool {
-        WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor) != nil
-            && weather.configuration.isEnabled && !weatherHours.isEmpty
+    /// The period and placement count here too: the hours are reloaded only after the view has drawn once with a new
+    /// period or placement.
+    private var weatherLayers: WeatherLayers {
+        WeatherKit.layers(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor,
+                          isEnabled: weather.configuration.isEnabled, hours: weatherHours)
     }
-    /// The axis grows the 12 hours only when Apple has sent hours after now.
-    private var showsForecast: Bool { showsWeather && WeatherKit.hasForecast(weatherHours, after: chartEnd) }
+    private var showsWeather: Bool { weatherLayers.line }
+    private var showsForecast: Bool { weatherLayers.forecast }
 
     var body: some View {
         ScrollView {

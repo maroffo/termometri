@@ -276,7 +276,8 @@ struct AppleWeatherTests {
                       "Senza posizione non si attiva")
             try check(weather.message.contains("posizione"), "Chiede la posizione: \(weather.message)")
             await weather.locate()
-            try check(weather.configuration.location == milan, "Posizione del Mac arrotondata")
+            try check(weather.configuration.location == milan && weather.message == "Posizione salvata.",
+                      "Posizione del Mac arrotondata e salvata")
             try check(restart(fixture).configuration.location == milan, "Posizione salvata nelle preferenze")
             var count = await fixture.client.count
             try check(count == 0, "Nessuna richiesta prima dell'attivazione")
@@ -296,7 +297,8 @@ struct AppleWeatherTests {
             let stored = try fixture.store.weatherHours(startingIn: DateInterval(start: at(14, 0), end: at(18, 0)))
             try check(stored.map(\.temperature) == [8, 9, 10, 11, 12], "Ore scritte nello storico")
             try check(weather.revision == 1 && weather.configuration.lastSuccessAt == at(16, 20), "Revisione e ultima riuscita")
-            try check(weather.message.contains("5 ore"), "Dice quante ore sono arrivate: \(weather.message)")
+            try check(weather.message.contains("5 ore") && weather.message.contains(at(16, 20).formatted(date: .omitted, time: .shortened)),
+                      "Dice quante ore sono arrivate e a che ora: \(weather.message)")
             let saved = String(data: fixture.defaults.data(forKey: AppleWeather.preferenceKey) ?? Data(), encoding: .utf8) ?? ""
             try check(saved.contains("TEAM123456") && !saved.contains("PRIVATE KEY") && !saved.contains(call.token),
                       "Identificativi nelle preferenze, chiave e token no")
@@ -333,6 +335,17 @@ struct AppleWeatherTests {
                       "Token scaduto: rifatto con la chiave riletta")
             try check(fixture.weather.revision == 3, "Una revisione per ogni scrittura")
             fixture.weather.disable()
+            let restarted = restart(fixture)
+            try check(!restarted.configuration.isEnabled, "Disattivato resta disattivato dopo un riavvio")
+            fixture.clock.now = at(19, 0)
+            await restarted.tick()
+            count = await fixture.client.count
+            try check(count == 3, "Dopo il riavvio, disattivato non chiede nulla")
+            fixture.locator.result = .success((41.9028, 12.4964))
+            await fixture.weather.locate()
+            count = await fixture.client.count
+            try check(count == 3 && fixture.weather.message == "Posizione salvata.",
+                      "Con il meteo spento la nuova posizione si salva senza chiedere nulla")
         }
     }
 
@@ -584,6 +597,7 @@ struct AppleWeatherTests {
             fixture.locator.paused = true
             let first = Task { await fixture.weather.locate() }
             try await waitUntil { fixture.locator.calls == 1 }
+            try check(fixture.weather.message == "Cerco la posizione del Mac…", "Dice che sta cercando la posizione")
             await fixture.weather.locate()
             try check(fixture.locator.calls == 1, "Una sola ricerca della posizione alla volta")
             fixture.locator.release()
@@ -593,6 +607,7 @@ struct AppleWeatherTests {
             try check(fixture.weather.saveAndEnable(teamID: "TEAM123456", serviceID: "com.example.weather",
                                                     keyID: "KEY1234567"), "Attivazione")
             try await waitUntil { await fixture.client.count == 1 }
+            try check(fixture.weather.message.hasPrefix("Meteo attivo. Chiedo"), "Dice che sta chiedendo le ore")
             await fixture.weather.refresh()
             let count = await fixture.client.count
             try check(count == 1, "Una sola richiesta alla volta")

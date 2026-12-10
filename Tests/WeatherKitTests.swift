@@ -287,6 +287,7 @@ struct WeatherKitTests {
                 try expect(error == expected, "Risposta \(status) \(body): \(error) invece di \(expected)")
             }
         }
+        try expect(WeatherKitError.httpStatus(503).localizedDescription.contains("503"), "L'errore dice il codice di Apple")
         try expect(WeatherKitError.notEnabled.localizedDescription.contains("App Services"),
                    "L'errore NOT_ENABLED dice dove spuntare WeatherKit")
     }
@@ -330,8 +331,11 @@ struct WeatherKitTests {
         }
         let location = try unwrap(WeatherKitLocation(latitude: 45.46, longitude: 9.19), "Coordinate valide")
         let hour = { (offset: Double) in Date(timeIntervalSince1970: 1_796_914_800 + offset * 3600) }
-        let first = (0..<3).map { WeatherHour(start: hour(Double($0)), temperature: 10 + Double($0), humidity: 70,
-                                              cloudCover: 50, windSpeed: 3, precipitation: 0) }
+        // Every field differs from the others, so a column read or written in the wrong place shows.
+        let first: [WeatherHour] = [0.0, 1.0, 2.0].map { (offset: Double) -> WeatherHour in
+            WeatherHour(start: hour(offset), temperature: 10 + offset, humidity: 70 + offset, cloudCover: 50 + offset,
+                        windSpeed: 3 + offset, precipitation: 0.4 + offset)
+        }
         do {
             let store = try HistoryStore(url: url)
             try store.saveWeatherHours(first, location: location, fetchedAt: hour(0.5))
@@ -341,7 +345,7 @@ struct WeatherKitTests {
                                        precipitation: 1.5)]
             try store.saveWeatherHours(updated, location: location, fetchedAt: hour(2.5))
             let all = try store.weatherHours(startingIn: DateInterval(start: hour(0), end: hour(3)))
-            try expect(all.map(\.temperature) == [10, 11, 8, 7], "Ore sovrascritte dall'ultima richiesta, in ordine")
+            try expect(all == [first[0], first[1]] + updated, "Ore sovrascritte dall'ultima richiesta, ogni campo al suo posto")
             try expect(all[2].cloudCover == nil && all[3].precipitation == 1.5, "Dati extra salvati anche vuoti")
             let inside = try store.weatherHours(startingIn: DateInterval(start: hour(1), end: hour(2)))
             try expect(inside.map(\.start) == [hour(1), hour(2)], "Solo le ore dell'intervallo, estremi compresi")
@@ -435,6 +439,20 @@ struct WeatherKitTests {
         try expect(!WeatherKit.hasForecast([hour(-2), hour(-1)], after: now), "Solo ore passate: nessuna previsione")
         try expect(!WeatherKit.hasForecast([hour(0)], after: now), "L'ora di adesso non è una previsione")
         try expect(!WeatherKit.hasForecast([], after: now), "Nessuna ora, nessuna previsione")
+        let past = [hour(-2), hour(-1)]
+        let ahead = past + [hour(1)]
+        let cases: [(HistoryPeriod, Bool, Bool, [WeatherHour], WeatherLayers, String)] = [
+            (.day, true, true, ahead, WeatherLayers(line: true, forecast: true), "Esterno, 24 ore, attivo, con previsione"),
+            (.day, true, true, past, WeatherLayers(line: true, forecast: false), "Solo ore passate: linea senza previsione"),
+            (.day, true, true, [], WeatherLayers(line: false, forecast: false), "Nessuna ora: niente"),
+            (.day, true, false, ahead, WeatherLayers(line: false, forecast: false), "Meteo disattivato: niente"),
+            (.day, false, true, ahead, WeatherLayers(line: false, forecast: false), "Interno: niente"),
+            (.month, true, true, ahead, WeatherLayers(line: false, forecast: false), "30 giorni: niente"),
+        ]
+        for (period, isOutdoor, isEnabled, hours, expected, message) in cases {
+            let layers = WeatherKit.layers(period: period, end: now, isOutdoor: isOutdoor, isEnabled: isEnabled, hours: hours)
+            try expect(layers == expected, "\(message): \(layers)")
+        }
     }
 
     static func forecastLine() throws {
