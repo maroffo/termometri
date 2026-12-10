@@ -13,15 +13,16 @@ struct HeaterRuleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            let choices = heater.menuChoices(among: sensors, hasOutlet: hasOutlet)
             Picker("Termometro che comanda il termoventilatore",
                    selection: Binding(get: { heater.leadingSensorID }, set: { heater.setLeadingSensor($0) })) {
                 Text("Nessuno, regola spenta").tag(UUID?.none)
-                ForEach(heater.menuChoices(among: sensors, hasOutlet: hasOutlet), id: \.id) { sensor in
+                ForEach(choices, id: \.id) { sensor in
                     Text(sensor.displayName).tag(Optional(sensor.id))
                 }
             }
             .frame(maxWidth: 480)
-            .disabled(!hasOutlet && heater.leadingSensorID == nil)
+            .disabled(choices.isEmpty && heater.leadingSensorID == nil)
             if !hasOutlet {
                 Text("Abbina il DIRIGERA e scegli la presa nella sezione DIRIGERA per attivare la regola.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -66,7 +67,7 @@ struct HeaterRuleView: View {
         let end = Self.time(window.endMinute)
         let scene = Int((configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra) / 60)
         let pause = Int(configuration.manualPause / 3600)
-        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
+        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac (dispositivi scelti nella sezione Presenza) e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
     }
 
     private static func time(_ minute: Int) -> String {

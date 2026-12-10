@@ -35,6 +35,8 @@ final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let id = windows.first(where: { $0.value === window })?.key else { return }
+        // Dropping the content first takes the views down, so their onDisappear runs, as in SettingsWindow.
+        window.contentViewController = nil
         windows[id] = nil
     }
 }

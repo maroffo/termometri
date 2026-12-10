@@ -1,16 +1,8 @@
+// ABOUTME: Sharing of one outdoor thermometer with PWSweather or Windy: configuration, Keychain credentials, uploads
+// ABOUTME: One upload per new reading of the chosen thermometer, never retried or backdated; the key stays in the Keychain
 import Combine
 import Foundation
 import ThermometerCore
-
-enum WeatherService: String {
-    case pwsweather, windy
-
-    var title: String { self == .windy ? "Windy.com" : "PWSweather" }
-    var credential: String { self == .windy ? "Password della stazione" : "Chiave API della stazione" }
-    var setupURL: URL {
-        URL(string: self == .windy ? "https://stations.windy.com/" : "https://www.pwsweather.com/")!
-    }
-}
 
 @MainActor
 final class PWSSharing: ObservableObject {
@@ -104,7 +96,7 @@ final class PWSSharing: ObservableObject {
         let key: String
         do {
             guard let saved = try keys.read(stationID: configuration.stationID), !saved.isEmpty else {
-                message = "Credenziali non trovate. Inseriscile in Impostazioni › \(service.title)."
+                message = "Credenziali non trovate: inseriscile qui sopra e premi Salva e abilita."
                 return
             }
             key = saved

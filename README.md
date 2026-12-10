@@ -69,7 +69,8 @@ i 32 °C. Ora della lettura, batteria ed errori compaiono solo quando c’è un 
 Accanto all’icona nella barra dei menu compare la temperatura del sensore esterno
 in evidenza nel pannello, finché la sua misura non è vecchia.
 
-Seleziona un termometro per assegnargli un nome e aprire i grafici.
+Fai clic su un termometro nel pannello per aprirne il dettaglio: nome, posizione
+(Interno o Esterno) e grafici.
 Salvare un nome vuoto ripristina quello originale. Ogni sensore mantiene anche
 un identificativo breve. I problemi di connessione sono indicati per sensore;
 dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
@@ -118,7 +119,7 @@ scattare l’avviso.
 L’ingranaggio nel pannello, o `⌘,` a pannello aperto, apre le **Impostazioni**: una
 finestra con una sezione per ogni servizio nella barra laterale, PWSweather, Windy.com,
 DIRIGERA, Presenza e Termoventilatore. La finestra si riapre sull’ultima sezione
-vista. Il dettaglio di un termometro dice se è condiviso online o se comanda il
+vista finché l’app resta aperta. Il dettaglio di un termometro dice se è condiviso online o se comanda il
 termoventilatore, e **Impostazioni…** apre la sezione che lo riguarda: Termoventilatore
 se lo comanda, Windy.com se è condiviso solo lì, altrimenti PWSweather per un termometro
 esterno e Termoventilatore per uno interno.
@@ -141,7 +142,8 @@ Nomi personali, identificativi Bluetooth, batteria e storico locale non vengono 
 
 Non ci sono letture Bluetooth aggiuntive, invii retroattivi o tentativi automatici
 ripetuti. In caso di errore si riprova con la successiva nuova lettura.
-Il pannello mostra gli errori e l’ora dell’ultima ricezione confermata;
+La sezione **PWSweather** delle Impostazioni (e allo stesso modo **Windy.com**) mostra
+gli errori e l’ora dell’ultima ricezione confermata;
 una risposta HTTP 200 da sola non viene considerata una conferma.
 
 Disattiva condivisione annulla l’eventuale invio pendente. Impostare il sensore
@@ -165,10 +167,11 @@ e i controlli di qualità dipendono da PWSweather.
 
 1. Crea una stazione in [My Stations](https://stations.windy.com/) e scegli la
    posizione che vuoi mostrare su Windy.
-2. Apri Impostazioni › **Windy.com** e scegli il termometro esterno.
-3. Usa l’identificativo e la password che trovi nella scheda della stazione.
+2. Nel dettaglio del termometro imposta Posizione su Esterno.
+3. Apri Impostazioni › **Windy.com** e scegli il termometro esterno.
+4. Usa l’identificativo e la password che trovi nella scheda della stazione.
    La password della stazione è distinta dalla chiave API dell’account.
-4. Premi **Salva e abilita**. L’app invia dalla prossima lettura temperatura
+5. Premi **Salva e abilita**. L’app invia dalla prossima lettura temperatura
    in °C, umidità e orario a [Windy Stations API v2](https://stations.windy.com/api-reference).
 
 Per pubblicare le stesse letture sui due servizi, scegli lo stesso termometro
@@ -397,7 +400,7 @@ zsh test.sh
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
-condivisione PWSweather (con il termometro proposto nel menu), sezione delle impostazioni
+condivisione PWSweather (con il termometro proposto nel menu), sezione delle Impostazioni
 aperta dal dettaglio di un termometro, collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
 segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore

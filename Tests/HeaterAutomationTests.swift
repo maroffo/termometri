@@ -533,6 +533,7 @@ struct HeaterAutomationTests {
         try check(rig.make().leadingSensorID == other, "the move is saved")
         var writes = rig.defaults.writes
         automation.setLeadingSensor(other)
+        for _ in 0..<5 { await Task.yield() }
         try check(rig.defaults.writes == writes && automation.leadingSensorID == other,
                   "picking the leading thermometer again saves nothing")
         automation.setOnBelow(16.5)
@@ -543,6 +544,7 @@ struct HeaterAutomationTests {
         try check(rig.make().leadingSensorID == nil, "the choice is saved")
         writes = rig.defaults.writes
         automation.setLeadingSensor(nil)
+        for _ in 0..<5 { await Task.yield() }
         try check(rig.defaults.writes == writes && !automation.configuration.isEnabled
                   && automation.configuration.sensorID == other, "none twice saves nothing")
 
@@ -564,6 +566,13 @@ struct HeaterAutomationTests {
                   "an outdoor leader stays in the menu")
         try check(automation.menuChoices(among: sensors, hasOutlet: false).map(\.id) == [leader.id],
                   "no outlet: only the leader, so the rule is not moved")
+        automation.setLeadingSensor(nil)
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id]
+                  && automation.menuChoices(among: sensors, hasOutlet: false).isEmpty,
+                  "rule off again: the old outdoor leader leaves the menu")
+        automation.setLeadingSensor(leader.id)
+        try check(automation.leadingSensorID == leader.id && rig.make().leadingSensorID == leader.id,
+                  "picking the old leader again turns the rule back on")
     }
 
     @MainActor

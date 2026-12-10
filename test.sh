@@ -14,12 +14,11 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
 "$build_dir/HeaterRuleTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   -I "$build_dir" -L "$build_dir" -lThermometerCore \
-  Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift \
+  Sources/Termometri/StationKeychain.swift Sources/Termometri/WeatherService.swift Sources/Termometri/PWSSharing.swift \
   Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
-  -I "$build_dir" -L "$build_dir" -lThermometerCore \
-  Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift Sources/Termometri/SettingsSection.swift \
+  Sources/Termometri/WeatherService.swift Sources/Termometri/SettingsSection.swift \
   Tests/SettingsTests.swift -o "$build_dir/SettingsTests"
 "$build_dir/SettingsTests"
 # The DIRIGERA tests reach internal pieces (transport, pin, session) through @testable,

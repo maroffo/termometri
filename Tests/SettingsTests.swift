@@ -35,6 +35,12 @@ struct SettingsTests {
                   "Condiviso su PWSweather: PWSweather")
         try check(Section.forThermometer(isOutdoor: true, sharedOn: [.pwsweather, .windy], leads: false) == .pwsweather,
                   "Condiviso su entrambi: PWSweather")
+        try check(Section.forThermometer(isOutdoor: true, sharedOn: [.windy, .pwsweather], leads: false) == .pwsweather,
+                  "Condiviso su entrambi, in un altro ordine: PWSweather")
+        try check(Section.forThermometer(isOutdoor: false, sharedOn: [.pwsweather], leads: false) == .pwsweather,
+                  "Condiviso ma non più esterno: la sezione del servizio")
+        try check(Section.forThermometer(isOutdoor: false, sharedOn: [.windy], leads: false) == .windy,
+                  "Condiviso solo su Windy ma non più esterno: Windy")
         try check(Section.forThermometer(isOutdoor: true, sharedOn: [.windy], leads: true) == .heater,
                   "Esterno che comanda il termoventilatore: Termoventilatore")
     }

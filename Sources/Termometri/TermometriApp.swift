@@ -1,3 +1,5 @@
+// ABOUTME: Menu bar app entry: the panel, the thermometer detail windows and the single Settings window
+// ABOUTME: Also the panel's heater line and status text, and a minute clock that keeps the menu bar label current
 import AppKit
 import SwiftUI
 import ThermometerCore

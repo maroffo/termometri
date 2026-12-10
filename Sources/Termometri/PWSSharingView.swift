@@ -17,10 +17,7 @@ struct PWSSharingView: View {
     private var outdoor: [SensorSnapshot] { sensors.filter { $0.placement == .outdoor } }
     private var selection: UUID? { sharing.proposedSensor(among: sensors, preferring: sensorID) }
     private var chosen: SensorSnapshot? { outdoor.first { $0.id == selection } }
-    private var shared: SensorSnapshot? {
-        guard sharing.configuration.isEnabled else { return nil }
-        return sensors.first { $0.id == sharing.configuration.sensorID }
-    }
+    private var shared: SensorSnapshot? { sensors.first { sharing.shares($0.id) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
