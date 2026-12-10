@@ -39,6 +39,7 @@ struct ThermometersPanel: View {
     let isBusy: Bool
     let status: String
     let storageError: String?
+    let heater: (text: String, isProblem: Bool)?
     let canRefresh: Bool
     let refresh: () -> Void
     let open: (UUID) -> Void
@@ -69,6 +70,12 @@ struct ThermometersPanel: View {
                             .help("Apri nome, grafici e batteria")
                     }
                 }
+            }
+            if let heater {
+                Label(heater.text, systemImage: "heater.vertical")
+                    .font(.caption).foregroundStyle(heater.isProblem ? .orange : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
             }
             Divider().padding(.horizontal, 8)
             HStack(spacing: 8) {

@@ -1,5 +1,5 @@
-// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice and presence settings
-// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; it never switches the outlet
+// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice, presence and rule
+// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; switching is left to HeaterAutomation
 import SwiftUI
 import ThermometerCore
 
@@ -8,12 +8,14 @@ private typealias HeaterViewState<Value> = SwiftUI.State<Value>
 struct HeaterAutomationView: View {
     @ObservedObject var connection: DirigeraConnection
     let presence: PresenceMonitor
+    @ObservedObject var heater: HeaterAutomation
+    let sensorID: UUID
     @HeaterViewState private var host = ""
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Collega Termometri all’hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
+                Text("Collega Termometri all’hub IKEA DIRIGERA per accendere e spegnere la presa del termoventilatore secondo la regola qui sotto. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
                     .font(.callout).foregroundStyle(.secondary)
                 if connection.isPaired {
                     pairedContent
@@ -26,6 +28,8 @@ struct HeaterAutomationView: View {
                 }
                 Divider()
                 HeaterPresenceView(presence: presence)
+                Divider()
+                HeaterRuleView(heater: heater, sensorID: sensorID, hasOutlet: connection.configuration.outletID != nil)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,14 +68,24 @@ struct HeaterAutomationView: View {
                 Text(outlet.name).tag(Optional(outlet.id))
             }
         }
-        .disabled(connection.isPairing)
+        .disabled(connection.isPairing || heaterMayBeOn)
+        if heaterMayBeOn {
+            Text("Con il termoventilatore acceso la presa non si cambia.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if heater.followsAnother(than: connection.configuration.outletID) {
+            Text("La regola segue ancora la presa scelta prima, finché non la vede spenta o non la togli dal DIRIGERA nell’app IKEA.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         if let outlet = connection.outlet {
             Text(status(of: outlet)).font(.callout)
         } else if connection.isOutletMissing {
             Text("La presa scelta non è più nel DIRIGERA. Scegline un’altra.")
                 .font(.callout).foregroundStyle(.orange)
         }
-        if let fetchedAt = connection.devicesFetchedAt {
+        if let readAt = ruleReadAt {
+            Text("Stato letto dalla regola alle \(readAt.formatted(date: .omitted, time: .shortened)), ogni minuto.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if let fetchedAt = connection.devicesFetchedAt {
             Text("Stato letto alle \(fetchedAt.formatted(date: .omitted, time: .shortened)). Premi Aggiorna per rileggerlo.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -100,7 +114,10 @@ struct HeaterAutomationView: View {
                               || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Spacer()
-            Button("Dimentica il DIRIGERA") { connection.forget() }
+            Button("Dimentica il DIRIGERA") {
+                connection.forget()
+                if !connection.isPaired { heater.forgetHub() }
+            }
         }
     }
 
@@ -122,7 +139,23 @@ struct HeaterAutomationView: View {
         }
     }
 
+    private var heaterMayBeOn: Bool {
+        heater.state.session != nil || heater.state.manualSince != nil || heater.outletIsOn == true
+    }
+
+    /// The rule's own reading of the chosen outlet, while it reads every minute and when it is newer than the device list.
+    private var ruleReadAt: Date? {
+        heater.reading(of: connection.configuration.outletID, newerThan: connection.devicesFetchedAt)
+    }
+
     private func status(of outlet: DirigeraDevice) -> String {
+        if ruleReadAt != nil {
+            switch heater.outletIsOn {
+            case true?: return "Accesa"
+            case false?: return "Spenta"
+            case nil: return "Stato della presa sconosciuto: vedi il messaggio della regola."
+            }
+        }
         guard outlet.isReachable else { return "La presa non risponde al DIRIGERA." }
         let state: String
         switch outlet.isOn {

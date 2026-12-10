@@ -1,4 +1,4 @@
-// ABOUTME: Client for the IKEA DIRIGERA hub's local REST API: PKCE pairing, pinned certificate, device list
+// ABOUTME: Client for the IKEA DIRIGERA hub's local REST API: PKCE pairing, pinned certificate, devices, outlet, scenes
 // ABOUTME: The API is unofficial; request and reply shapes follow what the hub answered on 2026-12-09
 import CryptoKit
 import Foundation
@@ -14,6 +14,7 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
     case certificateChanged(String)
     case unexpectedResponse(Int)
     case malformedResponse
+    case deviceNotFound
 
     public var errorDescription: String? {
         switch self {
@@ -35,6 +36,8 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
             return "Risposta inattesa dal DIRIGERA (codice \(status)). Riprova; se l’errore resta, un aggiornamento dell’hub potrebbe aver cambiato l’API."
         case .malformedResponse:
             return "Il DIRIGERA ha risposto in un formato che Termometri non riconosce. Un aggiornamento dell’hub potrebbe aver cambiato l’API."
+        case .deviceNotFound:
+            return "La presa scelta non è più sul DIRIGERA. Scegline un’altra nella sezione Termoventilatore."
         }
     }
 }
@@ -96,25 +99,34 @@ public struct DirigeraDevice: Equatable, Sendable {
     }
 
     public static func decodeList(_ data: Data) throws -> [DirigeraDevice] {
-        let raw: [Raw]
+        try decoded([Raw].self, from: data).map(from)
+    }
+
+    /// GET /v1/devices/{id}: one device, shaped like the entries of the list.
+    public static func decode(_ data: Data) throws -> DirigeraDevice {
+        try from(decoded(Raw.self, from: data))
+    }
+
+    private static func decoded<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
-            raw = try JSONDecoder().decode([Raw].self, from: data)
+            return try JSONDecoder().decode(type, from: data)
         } catch {
             throw DirigeraError.malformedResponse
         }
-        return raw.map { device in
-            let customName = device.attributes?.customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return DirigeraDevice(
-                id: device.id,
-                type: device.deviceType,
-                name: customName.isEmpty ? (device.attributes?.model ?? device.deviceType) : customName,
-                relationID: device.relationId,
-                isReachable: device.isReachable ?? false,
-                isOn: device.attributes?.isOn,
-                activePower: device.attributes?.currentActivePower,
-                totalEnergy: device.attributes?.totalEnergyConsumed
-            )
-        }
+    }
+
+    private static func from(_ device: Raw) -> DirigeraDevice {
+        let customName = device.attributes?.customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return DirigeraDevice(
+            id: device.id,
+            type: device.deviceType,
+            name: customName.isEmpty ? (device.attributes?.model ?? device.deviceType) : customName,
+            relationID: device.relationId,
+            isReachable: device.isReachable ?? false,
+            isOn: device.attributes?.isOn,
+            activePower: device.attributes?.currentActivePower,
+            totalEnergy: device.attributes?.totalEnergyConsumed
+        )
     }
 }
 
@@ -160,6 +172,12 @@ public protocol DirigeraPairingAPI: Sendable {
 /// Requests that carry the token, always on a connection checked against the pinned certificate.
 public protocol DirigeraHubAPI: Sendable {
     func devices() async throws -> [DirigeraDevice]
+    func device(id: String) async throws -> DirigeraDevice
+    func setOutlet(id: String, isOn: Bool) async throws
+    func scenes() async throws -> [DirigeraScene]
+    func createScene(_ scene: DirigeraSafetyScene) async throws
+    /// A scene already gone counts as deleted.
+    func deleteScene(id: String) async throws
 }
 
 /// Pure decisions about the hub certificate and failed requests.
@@ -296,10 +314,51 @@ public enum DirigeraRequests {
     }
 
     public static func devices(host: String, token: String) throws -> URLRequest {
-        var request = try request(host: host, path: "/v1/devices")
-        request.httpMethod = "GET"
+        try authorized(host: host, token: token, method: "GET", path: "/v1/devices")
+    }
+
+    public static func device(host: String, token: String, id: String) throws -> URLRequest {
+        try authorized(host: host, token: token, method: "GET", path: "/v1/devices/\(identifier(id))")
+    }
+
+    public static func setOutlet(host: String, token: String, id: String, isOn: Bool) throws -> URLRequest {
+        try authorized(host: host, token: token, method: "PATCH", path: "/v1/devices/\(identifier(id))",
+                       json: Data("[{\"attributes\":{\"isOn\":\(isOn)}}]".utf8))
+    }
+
+    public static func scenes(host: String, token: String) throws -> URLRequest {
+        try authorized(host: host, token: token, method: "GET", path: "/v1/scenes")
+    }
+
+    public static func createScene(host: String, token: String, scene: DirigeraSafetyScene) throws -> URLRequest {
+        _ = try identifier(scene.outletID)
+        return try authorized(host: host, token: token, method: "POST", path: "/v1/scenes", json: scene.body())
+    }
+
+    public static func deleteScene(host: String, token: String, id: String) throws -> URLRequest {
+        try authorized(host: host, token: token, method: "DELETE", path: "/v1/scenes/\(identifier(id))")
+    }
+
+    private static func authorized(host: String, token: String, method: String, path: String,
+                                   json: Data? = nil) throws -> URLRequest {
+        var request = try request(host: host, path: path)
+        request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let json {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = json
+        }
         return request
+    }
+
+    /// Device and scene identifiers come from the hub's replies and go into a path: letters, digits, `-` and `_` only,
+    /// so none can leave its path segment.
+    private static func identifier(_ id: String) throws -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard !id.isEmpty, id.count <= 128, id.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            throw DirigeraError.malformedResponse
+        }
+        return id
     }
 
     private static func formEncoded(_ value: String) -> String {
@@ -393,10 +452,48 @@ public final class DirigeraHubClient: DirigeraHubAPI {
     }
 
     public func devices() async throws -> [DirigeraDevice] {
-        let reply = try await transport.send(DirigeraRequests.devices(host: transport.host, token: token))
-        if reply.status == 401 { throw DirigeraError.unauthorized }
+        let reply = try await send(DirigeraRequests.devices(host: transport.host, token: token))
         guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
         return try DirigeraDevice.decodeList(reply.body)
+    }
+
+    public func device(id: String) async throws -> DirigeraDevice {
+        let reply = try await send(DirigeraRequests.device(host: transport.host, token: token, id: id))
+        if reply.status == 404 { throw DirigeraError.deviceNotFound }
+        guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
+        return try DirigeraDevice.decode(reply.body)
+    }
+
+    /// The hub takes the command and the outlet follows a moment later: read it back to know its state.
+    public func setOutlet(id: String, isOn: Bool) async throws {
+        let reply = try await send(DirigeraRequests.setOutlet(host: transport.host, token: token, id: id, isOn: isOn))
+        if reply.status == 404 { throw DirigeraError.deviceNotFound }
+        guard (200 ..< 300).contains(reply.status) else { throw DirigeraError.unexpectedResponse(reply.status) }
+    }
+
+    public func scenes() async throws -> [DirigeraScene] {
+        let reply = try await send(DirigeraRequests.scenes(host: transport.host, token: token))
+        guard reply.status == 200 else { throw DirigeraError.unexpectedResponse(reply.status) }
+        return try DirigeraScene.decodeList(reply.body)
+    }
+
+    public func createScene(_ scene: DirigeraSafetyScene) async throws {
+        let reply = try await send(DirigeraRequests.createScene(host: transport.host, token: token, scene: scene))
+        guard (200 ..< 300).contains(reply.status) else { throw DirigeraError.unexpectedResponse(reply.status) }
+    }
+
+    public func deleteScene(id: String) async throws {
+        let reply = try await send(DirigeraRequests.deleteScene(host: transport.host, token: token, id: id))
+        guard (200 ..< 300).contains(reply.status) || reply.status == 404 else {
+            throw DirigeraError.unexpectedResponse(reply.status)
+        }
+    }
+
+    /// Every request that carries the token goes through here: a 401 always means the hub no longer knows Termometri.
+    private func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        let reply = try await transport.send(request)
+        if reply.status == 401 { throw DirigeraError.unauthorized }
+        return reply
     }
 }
 

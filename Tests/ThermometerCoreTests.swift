@@ -34,12 +34,14 @@ struct ThermometerCoreTests {
             try quarterHourRefresh()
             try recentCheckSkipsQuarter()
             try nextScheduledCheckShown()
+            try sessionReads()
+            try heaterSessions()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("26 test superati.")
+            print("28 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -394,6 +396,99 @@ struct ThermometerCoreTests {
                    "Da 7 minuti e mezzo prima, il quarto d'ora resta")
         try expect(SamplingPolicy.nextScheduledCheck(after: local(10, 15), lastCheckStartedAt: local(10, 15)) == local(10, 30),
                    "Dopo un controllo programmato, il quarto d'ora successivo")
+    }
+
+    static func sessionReads() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        func local(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute, second: second))!
+        }
+        // The quarters stay with the regular check, which reads every thermometer.
+        let cases: [(Date, Date, String)] = [
+            (local(9, 10, 7, 30), local(9, 10, 10), "Prossimi cinque minuti"),
+            (local(9, 10, 10), local(9, 10, 20), "Esattamente su una lettura: la successiva, saltando il quarto d'ora"),
+            (local(9, 10, 12), local(9, 10, 20), "Il quarto d'ora resta al controllo di tutti i termometri"),
+            (local(9, 10, 20), local(9, 10, 25), "Due letture tra un quarto e l'altro"),
+            (local(9, 10, 55), local(9, 11, 5), "Cambio d'ora"),
+            (local(9, 23, 57), local(10, 0, 5), "Cambio di giorno")
+        ]
+        for (date, expected, label) in cases {
+            try expect(SamplingPolicy.nextSessionRead(after: date) == expected, label)
+        }
+        var kathmandu = Calendar(identifier: .gregorian)
+        kathmandu.timeZone = TimeZone(identifier: "Asia/Kathmandu")!
+        var date = Date(timeIntervalSince1970: 1_800_000_123)
+        for _ in 0..<12 {
+            date = SamplingPolicy.nextSessionRead(after: date)
+            let minute = kathmandu.component(.minute, from: date)
+            try expect(minute % 5 == 0 && minute % 15 != 0 && kathmandu.component(.second, from: date) == 0,
+                       "Letture ogni cinque minuti locali, fuori dai quarti, anche con fusi spostati di 45 minuti")
+        }
+    }
+
+    static func heaterSessions() throws {
+        try withStore { store, url in
+            let sensor = UUID()
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            let atStart = HeaterSessionRecord.Conditions(energy: 12.5, indoor: 17.4, outdoor: 6.1)
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .automatic, at: start, conditions: atStart)
+            var sessions = try store.heaterSessions(since: start)
+            try expect(sessions.count == 1 && sessions[0].endedAt == nil && sessions[0].endReason == nil && sessions[0].end == nil,
+                       "Sessione aperta")
+            try expect(sessions[0].outletID == "plug_1" && sessions[0].sensorID == sensor && sessions[0].origin == .automatic
+                       && sessions[0].startedAt == start && sessions[0].start == atStart, "Dati di inizio conservati")
+            try expect(sessions[0].averagePower == nil, "Nessuna potenza media prima della fine")
+
+            // A restart resumes the session: opening it again changes nothing.
+            try store.openHeaterSession(outletID: "plug_1", sensorID: UUID(), origin: .manual, at: start,
+                                        conditions: .init(energy: 99, indoor: nil, outdoor: nil))
+            sessions = try store.heaterSessions(since: start)
+            try expect(sessions.count == 1 && sessions[0].sensorID == sensor && sessions[0].start == atStart,
+                       "Riaprire la stessa sessione non la duplica né la cambia")
+
+            let end = start.addingTimeInterval(40 * 60)
+            let atEnd = HeaterSessionRecord.Conditions(energy: 12.9, indoor: 19.1, outdoor: 5.8)
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: start, at: end, reason: .temperatureReached,
+                                         conditions: atEnd)
+            // A second close, for example after a late reading of the outlet, keeps the first end.
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: start, at: end.addingTimeInterval(60), reason: .failsafe,
+                                         conditions: .init(energy: 13, indoor: nil, outdoor: nil))
+            // Closing a session that was never opened records nothing.
+            try store.closeHeaterSession(outletID: "plug_2", startedAt: start, at: end, reason: .manual, conditions: atEnd)
+
+            // A manual session, on an outlet without a meter.
+            let manualStart = end.addingTimeInterval(3600)
+            let unknown = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .manual, at: manualStart, conditions: unknown)
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: manualStart, at: manualStart.addingTimeInterval(600),
+                                         reason: .manual, conditions: unknown)
+
+            // No average power when the counter went back (meter reset) or no time passed.
+            for (outlet, seconds, last) in [("plug_3", 600.0, 12.0), ("plug_4", 0.0, 12.6)] {
+                try store.openHeaterSession(outletID: outlet, sensorID: sensor, origin: .manual, at: end,
+                                            conditions: .init(energy: 12.5, indoor: nil, outdoor: nil))
+                try store.closeHeaterSession(outletID: outlet, startedAt: end, at: end.addingTimeInterval(seconds), reason: .manual,
+                                             conditions: .init(energy: last, indoor: nil, outdoor: nil))
+            }
+            let odd = try store.heaterSessions(since: end).filter { $0.startedAt == end }
+            try expect(odd.map(\.outletID) == ["plug_3", "plug_4"] && odd.allSatisfy { $0.endedAt != nil && $0.averagePower == nil },
+                       "Potenza media assente se il contatore torna indietro o la durata è zero")
+
+            let reopened = try HistoryStore(url: url)
+            sessions = try reopened.heaterSessions(since: start).filter { $0.outletID == "plug_1" }
+            try expect(sessions.count == 2, "Due sessioni salvate su disco, \(sessions.count)")
+            try expect(sessions[0].endedAt == end && sessions[0].endReason == .temperatureReached && sessions[0].end == atEnd,
+                       "Fine della sessione: la prima chiusura resta")
+            try expect(abs((sessions[0].averagePower ?? 0) - 600) < 0.001,
+                       "0,4 kWh in 40 minuti sono 600 W, \(sessions[0].averagePower ?? -1)")
+            try expect(sessions[1].origin == .manual && sessions[1].start == unknown && sessions[1].end == unknown
+                       && sessions[1].averagePower == nil, "Sessione manuale senza misuratore")
+            let later = try reopened.heaterSessions(since: end.addingTimeInterval(1))
+            try expect(later.map(\.startedAt) == [manualStart], "Solo le sessioni iniziate dal momento richiesto")
+            let all = try reopened.heaterSessions(since: start.addingTimeInterval(-1))
+            try expect(all.map(\.startedAt) == [start, end, end, manualStart], "Dalla più vecchia")
+        }
     }
 
     static func historyGaps() throws {
