@@ -630,7 +630,8 @@ struct ThermometerCoreTests {
     static func heaterActivityEdges() throws {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let day = DateInterval(start: t0, duration: 86_400)
-        typealias Session = (start: TimeInterval, end: TimeInterval?, energy: (Double?, Double?), outlet: String)
+        // Closed sessions only: a non-optional end lets older compilers read `600 + 66 * 60` as a TimeInterval.
+        typealias Session = (start: TimeInterval, end: TimeInterval, energy: (Double?, Double?), outlet: String)
         func activity(_ sessions: [Session], window: DateInterval = day, now: Date? = nil) throws -> HeaterActivity {
             var result: HeaterActivity?
             try withStore { store, _ in
@@ -639,11 +640,9 @@ struct ThermometerCoreTests {
                     let begin = t0.addingTimeInterval(session.start)
                     try store.openHeaterSession(outletID: session.outlet, sensorID: sensor, origin: .automatic, at: begin,
                                                 conditions: .init(energy: session.energy.0, indoor: nil, outdoor: nil))
-                    if let end = session.end {
-                        try store.closeHeaterSession(outletID: session.outlet, startedAt: begin, at: t0.addingTimeInterval(end),
-                                                     reason: .temperatureReached,
-                                                     conditions: .init(energy: session.energy.1, indoor: nil, outdoor: nil))
-                    }
+                    try store.closeHeaterSession(outletID: session.outlet, startedAt: begin, at: t0.addingTimeInterval(session.end),
+                                                 reason: .temperatureReached,
+                                                 conditions: .init(energy: session.energy.1, indoor: nil, outdoor: nil))
                 }
                 // A cap far away: the safety switch-off has its own cases below.
                 result = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
