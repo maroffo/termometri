@@ -23,11 +23,11 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
         case .unreachable:
             return "DIRIGERA non raggiungibile. Controlla che sia acceso e sulla stessa rete del Mac; su macOS 15 e successivi, anche che Termometri possa accedere alla rete locale (Impostazioni di Sistema › Privacy e sicurezza › Rete locale)."
         case .certificateMismatch:
-            return "Il DIRIGERA ha presentato un certificato diverso da quello dell’abbinamento: potrebbe essere un altro dispositivo che si spaccia per l’hub. Se hai aggiornato o sostituito il DIRIGERA, premi Abbina di nuovo in Impostazioni › DIRIGERA e confronta le impronte."
+            return "Il DIRIGERA ha presentato un certificato diverso da quello dell’abbinamento: potrebbe essere un altro dispositivo che si spaccia per l’hub. Se hai aggiornato o sostituito il DIRIGERA, premi Abbina di nuovo e confronta le impronte."
         case .missingCertificate:
             return "Il DIRIGERA non ha presentato un certificato: abbinamento annullato. Riprova."
         case .unauthorized:
-            return "Il DIRIGERA non riconosce più Termometri. Premi Abbina di nuovo in Impostazioni › DIRIGERA."
+            return "Il DIRIGERA non riconosce più Termometri. Premi Abbina di nuovo."
         case .pairingTimeout:
             return "Il pulsante del DIRIGERA non è stato premuto in tempo. Riprova l’abbinamento."
         case .certificateChanged:

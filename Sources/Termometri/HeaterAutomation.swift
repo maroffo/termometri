@@ -585,11 +585,15 @@ final class HeaterAutomation: ObservableObject {
         }
     }
 
+    /// Shown in the panel too, so a refused token or another certificate also says where to pair again.
     private func report(_ error: Error) {
+        let text = (error as? LocalizedError)?.errorDescription ?? DirigeraError.unreachable.errorDescription
         if let error = error as? DirigeraError, error == .unauthorized || error == .certificateMismatch {
             environment.hubFailed(error)
+            problem = text.map { "\($0) Abbina di nuovo è in Impostazioni › DIRIGERA." }
+        } else {
+            problem = text
         }
-        problem = (error as? LocalizedError)?.errorDescription ?? DirigeraError.unreachable.errorDescription
     }
 
     private func scheduleSessionRead() {

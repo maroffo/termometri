@@ -582,12 +582,15 @@ struct HeaterAutomationTests {
         rig.hub.failDevice(.unauthorized)
         await automation.tick()
         try check(rig.hubFailures == [.unauthorized], "the connection hears about a token the hub refuses")
-        try check(automation.problem == DirigeraError.unauthorized.errorDescription, "problem shown")
+        try check(automation.problem == DirigeraError.unauthorized.errorDescription! + " Abbina di nuovo è in Impostazioni › DIRIGERA.",
+                  "problem shown, with where to pair again: \(automation.problem ?? "-")")
 
         rig.hub.failDevice(.certificateMismatch)
         rig.advance(60)
         await automation.tick()
         try check(rig.hubFailures == [.unauthorized, .certificateMismatch], "and about another certificate")
+        try check(automation.problem == DirigeraError.certificateMismatch.errorDescription! + " Abbina di nuovo è in Impostazioni › DIRIGERA.",
+                  "the certificate problem says where too: \(automation.problem ?? "-")")
 
         rig.hub.failDevice(nil)
         rig.hubAvailable = false
