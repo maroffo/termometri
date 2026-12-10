@@ -25,7 +25,7 @@ final class AppleWeather: ObservableObject {
     }
 
     static let preferenceKey = "weatherkit.v1"
-    /// A token lasts an hour and is made again when less than this is left.
+    /// A token lasts an hour and is made again when tokenMargin (5 minutes) or less of it is left.
     private static let tokenLifetime: TimeInterval = 60 * 60
     private static let tokenMargin: TimeInterval = 5 * 60
 

@@ -2,6 +2,7 @@
 // ABOUTME: A fake WeatherKit client and Keychain, preferences in memory, history in a temporary file; no request reaches Apple
 import CryptoKit
 import Foundation
+import SQLite3
 import ThermometerCore
 
 private struct WeatherAppTestFailure: Error, CustomStringConvertible {
@@ -34,7 +35,7 @@ final class FakeKeys: WeatherKeyStoring {
 }
 
 actor FakeClient: WeatherKitFetching {
-    struct Call { let token: String; let location: WeatherKitLocation; let now: Date }
+    struct Call { let token: String; let location: WeatherKitLocation; let now: Date; let timeZone: TimeZone }
     private(set) var calls: [Call] = []
     /// Requests that have answered or failed, so a test can wait for a late answer instead of sleeping.
     private(set) var completed = 0
@@ -52,8 +53,12 @@ actor FakeClient: WeatherKitFetching {
     var count: Int { calls.count }
 
     func hours(token: String, location: WeatherKitLocation, now: Date, timeZone: TimeZone) async throws -> [WeatherHour] {
-        calls.append(Call(token: token, location: location, now: now))
-        if paused { await withCheckedContinuation { gates.append($0) } }
+        calls.append(Call(token: token, location: location, now: now, timeZone: timeZone))
+        // Only the first call waits: a second one that should never start then fails its check instead of hanging.
+        if paused {
+            paused = false
+            await withCheckedContinuation { gates.append($0) }
+        }
         defer { completed += 1 }
         if let failure { throw failure }
         let hour = (now.timeIntervalSince1970 / 3600).rounded(.down) * 3600
@@ -81,7 +86,10 @@ final class FakeLocator {
 
     func locate() async throws -> (latitude: Double, longitude: Double) {
         calls += 1
-        if paused { await withCheckedContinuation { gate = $0 } }
+        if paused {
+            paused = false
+            await withCheckedContinuation { gate = $0 }
+        }
         return try result.get()
     }
 
@@ -107,14 +115,16 @@ struct AppleWeatherTests {
             try await setupAndFirstRequest()
             try await hourlyRequests()
             try await tokenLifetime()
+            try await clockBack()
             try await tokenAfterErrors()
             try await failedRequests()
             try await keychainProblems()
             try await disableDuringRequest()
             try await locationDuringRequest()
+            try await credentialsDuringRequest()
             try await locationFailure()
             try await oneAtATime()
-            print("11 test Apple Meteo superati, nessuna richiesta ad Apple, nessun accesso al Portachiavi reale e nessuna preferenza su disco.")
+            print("13 test Apple Meteo superati, nessuna richiesta ad Apple, nessun accesso al Portachiavi reale e nessuna preferenza su disco.")
         } catch {
             fputs("Test Apple Meteo fallito: \(error)\n", stderr)
             exit(1)
@@ -143,6 +153,7 @@ struct AppleWeatherTests {
         let locator: FakeLocator
         let defaults: MemoryDefaults
         let store: HistoryStore
+        let url: URL
     }
 
     @MainActor
@@ -163,7 +174,7 @@ struct AppleWeatherTests {
                                                                                  locator: locator,
                                                                                  store: storeAvailable ? store : nil))
         try await body(Fixture(weather: weather, keys: keys, client: client, clock: clock, locator: locator,
-                               defaults: defaults, store: store))
+                               defaults: defaults, store: store, url: url))
     }
 
     @MainActor
@@ -222,6 +233,20 @@ struct AppleWeatherTests {
         return calls[calls.count - 1].token
     }
 
+    /// The request times written to the history, read straight from the file.
+    static func fetchedAt(_ fixture: Fixture) throws -> [Double] {
+        var database: OpaquePointer?
+        guard sqlite3_open(fixture.url.path, &database) == SQLITE_OK else { throw WeatherAppTestFailure(description: "Storico") }
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT DISTINCT fetched_at FROM weather_hours ORDER BY fetched_at", -1,
+                                 &statement, nil) == SQLITE_OK else { throw WeatherAppTestFailure(description: "Query") }
+        defer { sqlite3_finalize(statement) }
+        var values: [Double] = []
+        while sqlite3_step(statement) == SQLITE_ROW { values.append(sqlite3_column_double(statement, 0)) }
+        return values
+    }
+
     @MainActor
     static func disabledByDefault() async throws {
         try await withWeather { fixture in
@@ -262,8 +287,13 @@ struct AppleWeatherTests {
             let claims = try claims(of: call.token)
             try check(claims["iss"] as? String == "TEAM123456" && claims["sub"] as? String == "com.example.weather",
                       "Token del team e del Services ID")
-            try check(call.location == milan && call.now == at(16, 20), "Richiesta per la posizione salvata")
-            let stored = try fixture.store.weatherHours(overlapping: DateInterval(start: at(14, 0), end: at(18, 0)))
+            try check((claims["exp"] as? NSNumber)?.intValue == (claims["iat"] as? NSNumber).map { $0.intValue + 3600 },
+                      "Token valido un'ora")
+            try check(call.location == milan && call.now == at(16, 20) && call.timeZone == rome,
+                      "Richiesta per la posizione salvata, con il fuso del Mac")
+            let written = try fetchedAt(fixture)
+            try check(written == [at(16, 20).timeIntervalSince1970], "Ora della richiesta nello storico")
+            let stored = try fixture.store.weatherHours(startingIn: DateInterval(start: at(14, 0), end: at(18, 0)))
             try check(stored.map(\.temperature) == [8, 9, 10, 11, 12], "Ore scritte nello storico")
             try check(weather.revision == 1 && weather.configuration.lastSuccessAt == at(16, 20), "Revisione e ultima riuscita")
             try check(weather.message.contains("5 ore"), "Dice quante ore sono arrivate: \(weather.message)")
@@ -323,6 +353,22 @@ struct AppleWeatherTests {
         }
     }
 
+    /// A token issued in the future of the clock (the clock went back) is not reused.
+    @MainActor
+    static func clockBack() async throws {
+        try await withWeather { fixture in
+            try await enable(fixture)
+            let reads = fixture.keys.reads
+            fixture.clock.now = at(16, 10)
+            let token = try await requestNow(fixture)
+            let claims = try claims(of: token)
+            try check(fixture.keys.reads == reads + 1
+                      && (claims["iat"] as? NSNumber)?.doubleValue == at(16, 10).timeIntervalSince1970,
+                      "Orologio indietro: token nuovo con l'ora attuale")
+            fixture.weather.disable()
+        }
+    }
+
     /// Apple refusing the token makes a new one at the next request; a network error keeps it.
     @MainActor
     static func tokenAfterErrors() async throws {
@@ -362,13 +408,29 @@ struct AppleWeatherTests {
             count = await fixture.client.count
             try check(count == 3, "Quarto d'ora dopo: di nuovo")
             try check(fixture.weather.message == WeatherKitError.network.localizedDescription, "Rete assente spiegata")
+            await fixture.client.pause()
+            fixture.clock.now = at(17, 29, 59)
+            let slow = Task { await fixture.weather.refresh() }
+            try await waitUntil { await fixture.client.count == 4 }
+            fixture.clock.now = at(17, 30, 1)
+            await fixture.weather.tick()
+            count = await fixture.client.count
+            try check(count == 4, "Una richiesta che passa il quarto d'ora non ne fa partire un'altra")
+            await fixture.client.resume()
+            await slow.value
             await fixture.client.fail(with: OddFailure())
-            fixture.clock.now = at(17, 30)
+            fixture.clock.now = at(17, 45)
             await fixture.weather.tick()
             try check(fixture.weather.message == WeatherKitError.network.localizedDescription,
                       "Un errore imprevisto si spiega come rete assente")
             try check(fixture.weather.configuration.lastSuccessAt == at(16, 20) && fixture.weather.revision == 1,
                       "Gli errori non toccano l'ultima riuscita né lo storico")
+            fixture.weather.disable()
+        }
+        try await withWeather { fixture in
+            await fixture.client.fail(with: WeatherKitError.network)
+            try await enable(fixture)
+            try check(restart(fixture).configuration.isEnabled, "Attivo anche se la prima richiesta fallisce, dopo un riavvio")
             fixture.weather.disable()
         }
         try await withWeather(storeAvailable: false) { fixture in
@@ -389,13 +451,20 @@ struct AppleWeatherTests {
             await fixture.weather.tick()
             var count = await fixture.client.count
             try check(count == 1 && fixture.weather.message.contains("Portachiavi"), "Portachiavi illeggibile spiegato")
+            let readsAfterFailure = fixture.keys.reads
+            for minute in [1, 14] {
+                fixture.clock.now = at(18, minute)
+                await fixture.weather.tick()
+            }
+            try check(fixture.keys.reads == readsAfterFailure,
+                      "Dopo un errore del Portachiavi nessuna rilettura nello stesso quarto d'ora")
             fixture.keys.failRead = false
             fixture.keys.pem = nil
             fixture.clock.now = at(18, 15)
             await fixture.weather.tick()
             count = await fixture.client.count
-            try check(count == 1 && fixture.weather.message.contains("non è più nel Portachiavi") && !fixture.weather.hasKey,
-                      "Chiave sparita spiegata e segnata")
+            try check(count == 1 && fixture.weather.message.contains("non è più nel Portachiavi") && !fixture.weather.hasKey
+                      && fixture.keys.reads == readsAfterFailure + 1, "Chiave sparita spiegata e segnata, al quarto d'ora dopo")
             fixture.keys.failSave = true
             try check(!fixture.weather.importKey(pem: P256.Signing.PrivateKey().pemRepresentation)
                       && fixture.weather.message.contains("Portachiavi"), "Salvataggio nel Portachiavi non riuscito")
@@ -437,7 +506,7 @@ struct AppleWeatherTests {
                 try check(!fixture.weather.isFetching, "Disattivare chiude la richiesta in corso")
                 await fixture.client.resume()
                 await tick.value
-                let stored = try fixture.store.weatherHours(overlapping: DateInterval(start: at(18, 30), end: at(19, 30)))
+                let stored = try fixture.store.weatherHours(startingIn: DateInterval(start: at(18, 30), end: at(19, 30)))
                 try check(stored.isEmpty && fixture.weather.revision == 1 && fixture.weather.configuration.lastSuccessAt == at(16, 20)
                           && fixture.weather.message == "Meteo disattivato.",
                           "La risposta arrivata dopo viene ignorata (\(failure.map { "\($0)" } ?? "riuscita")): \(fixture.weather.message)")
@@ -465,6 +534,29 @@ struct AppleWeatherTests {
             try check(calls[1].location == milan && calls[2].location == rome, "Prima Milano, poi subito Roma")
             try check(fixture.weather.revision == 2 && fixture.weather.configuration.location == rome,
                       "Solo la risposta per Roma finisce nello storico")
+            fixture.weather.disable()
+        }
+    }
+
+    /// New credentials while a request runs: the old answer is dropped and the new identifiers are used at once.
+    @MainActor
+    static func credentialsDuringRequest() async throws {
+        try await withWeather { fixture in
+            try await enable(fixture)
+            await fixture.client.pause()
+            fixture.clock.now = at(17, 0)
+            let tick = Task { await fixture.weather.tick() }
+            try await waitUntil { await fixture.client.count == 2 }
+            try check(fixture.weather.saveAndEnable(teamID: "TEAM123456", serviceID: "com.example.other", keyID: "KEY1234567"),
+                      "Nuovo Services ID")
+            try await waitUntil { await fixture.client.count == 3 }
+            await fixture.client.resume()
+            await tick.value
+            try await waitUntil { await fixture.client.completed == 3 && !fixture.weather.isFetching }
+            let calls = await fixture.client.calls
+            let subject = try claims(of: calls[2].token)["sub"] as? String
+            try check(subject == "com.example.other", "Subito con il nuovo Services ID")
+            try check(fixture.weather.revision == 2, "La risposta con i vecchi identificativi non finisce nello storico")
             fixture.weather.disable()
         }
     }

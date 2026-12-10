@@ -15,7 +15,7 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) thr
 
 /// What the fake Apple server answers next, and every request it received.
 private final class StubState: @unchecked Sendable {
-    enum Reply { case status(Int, String), transportFailure, redirect(toHost: String) }
+    enum Reply { case status(Int, String), transportFailure, redirect(toHost: String), notHTTP }
     private let lock = NSLock()
     private var replies: [Reply] = []
     private var requests: [URLRequest] = []
@@ -38,6 +38,12 @@ private final class WeatherKitStub: URLProtocol, @unchecked Sendable {
         switch Self.state.next(for: request) {
         case .transportFailure:
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        case .notHTTP:
+            let response = URLResponse(url: request.url!, mimeType: "application/json", expectedContentLength: 2,
+                                       textEncodingName: nil)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
         case .status(let status, let body):
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -150,6 +156,12 @@ struct WeatherKitTests {
         try expect(location.formatted(locale: italian) == "45,46° N, 9,19° E", "Posizione scritta in italiano")
         let southWest = try unwrap(WeatherKitLocation(latitude: -33.87, longitude: -70.65), "Coordinate valide")
         try expect(southWest.formatted(locale: italian) == "33,87° S, 70,65° O", "Sud e ovest")
+        let round = try unwrap(WeatherKitLocation(latitude: 45.5, longitude: 9), "Coordinate valide")
+        try expect(round.formatted(locale: italian) == "45,50° N, 9,00° E", "Sempre due decimali")
+        try expect(location.formatted(locale: Locale(identifier: "en_US_POSIX")) == "45.46° N, 9.19° E",
+                   "Separatore della lingua scelta")
+        let equator = try unwrap(WeatherKitLocation(latitude: 0, longitude: 0), "Coordinate valide")
+        try expect(equator.formatted(locale: italian) == "0,00° N, 0,00° E", "Equatore e Greenwich: nord ed est")
     }
 
     static func signedToken() throws {
@@ -223,6 +235,7 @@ struct WeatherKitTests {
         try expect(request.httpMethod == "GET" && !request.httpShouldHandleCookies, "GET senza cookie")
         try expect(request.cachePolicy == .reloadIgnoringLocalCacheData && request.timeoutInterval == 20,
                    "Nessuna cache, attesa massima 20 secondi")
+        try expect(request.value(forHTTPHeaderField: "User-Agent") == "Termometri/1.2", "Si presenta come Termometri")
         let later = WeatherKit.request(location: location, token: "TOKEN", now: now.addingTimeInterval(20 * 60), timeZone: rome)
         let laterItems = URLComponents(url: later.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         try expect(laterItems.first { $0.name == "hourlyStart" }?.value == "2026-12-09T15:00:00Z",
@@ -242,6 +255,8 @@ struct WeatherKitTests {
     static func decodedHours() throws {
         let hours = try WeatherKit.hours(from: Data(sample.utf8), statusCode: 200)
         try expect(hours.count == 3, "Tre ore lette")
+        let other = try WeatherKit.hours(from: Data(sample.utf8), statusCode: 203)
+        try expect(other.count == 3, "Ogni risposta 2xx si legge")
         try expect(hours.map(\.start) == [1_796_914_800, 1_796_918_400, 1_796_922_000].map { Date(timeIntervalSince1970: $0) },
                    "Ore in ordine di tempo, anche con i millisecondi")
         let first = hours[0]
@@ -325,10 +340,10 @@ struct WeatherKitTests {
                            WeatherHour(start: hour(3), temperature: 7, humidity: 95, cloudCover: 100, windSpeed: 12,
                                        precipitation: 1.5)]
             try store.saveWeatherHours(updated, location: location, fetchedAt: hour(2.5))
-            let all = try store.weatherHours(overlapping: DateInterval(start: hour(0), end: hour(3)))
+            let all = try store.weatherHours(startingIn: DateInterval(start: hour(0), end: hour(3)))
             try expect(all.map(\.temperature) == [10, 11, 8, 7], "Ore sovrascritte dall'ultima richiesta, in ordine")
             try expect(all[2].cloudCover == nil && all[3].precipitation == 1.5, "Dati extra salvati anche vuoti")
-            let inside = try store.weatherHours(overlapping: DateInterval(start: hour(1), end: hour(2)))
+            let inside = try store.weatherHours(startingIn: DateInterval(start: hour(1), end: hour(2)))
             try expect(inside.map(\.start) == [hour(1), hour(2)], "Solo le ore dell'intervallo, estremi compresi")
         }
         // A history written by an earlier version, without the weather table, opens and gains it.
@@ -369,10 +384,10 @@ struct WeatherKitTests {
             // Expected.
         }
         let window = DateInterval(start: now, duration: 7200)
-        let afterFailure = try store.weatherHours(overlapping: window)
+        let afterFailure = try store.weatherHours(startingIn: window)
         try expect(afterFailure.isEmpty, "Una richiesta fallita a metà non lascia ore: tutte o nessuna")
         try store.saveWeatherHours([good], location: location, fetchedAt: now)
-        let afterRetry = try store.weatherHours(overlapping: window)
+        let afterRetry = try store.weatherHours(startingIn: window)
         try expect(afterRetry.count == 1, "Dopo l'errore lo storico resta scrivibile")
     }
 
@@ -393,7 +408,7 @@ struct WeatherKitTests {
         let location = try unwrap(WeatherKitLocation(latitude: 1, longitude: 2), "Coordinate valide")
         try store.saveWeatherHours([WeatherHour(start: now, temperature: 1, humidity: 2, cloudCover: nil, windSpeed: nil,
                                                 precipitation: nil)], location: location, fetchedAt: now)
-        let saved = try store.weatherHours(overlapping: DateInterval(start: now, duration: 1))
+        let saved = try store.weatherHours(startingIn: DateInterval(start: now, duration: 1))
         try expect(saved.count == 1, "Uno storico senza tabella meteo la riceve all'apertura")
     }
 
@@ -412,6 +427,14 @@ struct WeatherKitTests {
                    "Le ore lette coprono esattamente l'asse con la previsione")
         try expect(WeatherKit.weatherWindow(period: .day, end: now, isOutdoor: false) == nil, "Interno: nessuna ora")
         try expect(WeatherKit.weatherWindow(period: .month, end: now, isOutdoor: true) == nil, "30 giorni: nessuna ora")
+        let hour = { (offset: Double) in
+            WeatherHour(start: now.addingTimeInterval(offset * 3600), temperature: 0, humidity: 0, cloudCover: nil,
+                        windSpeed: nil, precipitation: nil)
+        }
+        try expect(WeatherKit.hasForecast([hour(-2), hour(-1), hour(0.5)], after: now), "Un'ora dopo adesso: c'è previsione")
+        try expect(!WeatherKit.hasForecast([hour(-2), hour(-1)], after: now), "Solo ore passate: nessuna previsione")
+        try expect(!WeatherKit.hasForecast([hour(0)], after: now), "L'ora di adesso non è una previsione")
+        try expect(!WeatherKit.hasForecast([], after: now), "Nessuna ora, nessuna previsione")
     }
 
     static func forecastLine() throws {
@@ -439,6 +462,7 @@ struct WeatherKitTests {
         try expect(sent.count == 1 && sent[0].value(forHTTPHeaderField: "Authorization") == "Bearer TOKEN"
                    && sent[0].url?.host == "weatherkit.apple.com", "Token nell'intestazione, solo verso Apple")
         for (reply, expected) in [(StubState.Reply.transportFailure, WeatherKitError.network),
+                                  (.notHTTP, .unreadable),
                                   (.redirect(toHost: "evil.example"), .httpStatus(302)),
                                   (.status(401, #"{"reason":"NOT_ENABLED"}"#), .notEnabled)] {
             state.reset([reply, .status(200, sample)])

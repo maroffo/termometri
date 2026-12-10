@@ -64,8 +64,14 @@ private struct SensorDetailView: View {
     @ViewState private var historyError: String?
 
     private var sensor: SensorSnapshot? { monitor.sensors.first { $0.id == sensorID } }
-    /// Only with the weather on and hours to draw: the axis does not grow 12 empty hours.
-    private var showsWeather: Bool { weather.configuration.isEnabled && !weatherHours.isEmpty }
+    /// An outdoor thermometer's 24 hours, with the weather on and hours to draw. The period and placement are checked
+    /// here too: the hours are reloaded only after the view has drawn once with a new period or placement.
+    private var showsWeather: Bool {
+        WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor) != nil
+            && weather.configuration.isEnabled && !weatherHours.isEmpty
+    }
+    /// The axis grows the 12 hours only when Apple has sent hours after now.
+    private var showsForecast: Bool { showsWeather && WeatherKit.hasForecast(weatherHours, after: chartEnd) }
 
     var body: some View {
         ScrollView {
@@ -128,7 +134,7 @@ private struct SensorDetailView: View {
                                              extremes: metric == .temperature ? extremes : nil,
                                              heaterPeriods: metric == .battery ? [] : heaterActivity?.periods ?? [],
                                              heaterSummary: metric == .temperature ? heaterHeadline : nil,
-                                             forecast: showsWeather,
+                                             forecast: showsForecast,
                                              weather: showsWeather && metric != .battery ? WeatherKit.line(weatherHours) : [])
                             }
                         }
@@ -154,7 +160,7 @@ private struct SensorDetailView: View {
         .onChange(of: period) { _ in reloadHistory() }
         .onChange(of: sensor?.measurement?.timestamp) { _ in reloadHistory() }
         .onChange(of: sensor?.placement) { _ in reloadHistory() }
-        // New hours of Apple Weather in the history, or the weather turned on or off.
+        // New hours of Apple Weather in the history; turning the weather on or off redraws through the observed object.
         .onReceive(weather.$revision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
@@ -225,7 +231,7 @@ private struct SensorDetailView: View {
             : nil
         // Loaded whether or not the weather is on, so turning it on shows them at once; drawn only when it is.
         weatherHours = WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor)
-            .flatMap { try? monitor.weatherHours(overlapping: $0) } ?? []
+            .flatMap { try? monitor.weatherHours(startingIn: $0) } ?? []
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
             dailyTemperatures = period == .year
@@ -446,7 +452,7 @@ private struct HistoryChart: View {
                     LineSwatch(color: metric.color, dashed: false)
                     Text("Termometro")
                     LineSwatch(color: .gray, dashed: true).padding(.leading, 6)
-                    Text("\(WeatherKit.trademark) · dopo la riga verticale è una previsione")
+                    Text(forecast ? "\(WeatherKit.trademark) · dopo la riga verticale è una previsione" : WeatherKit.trademark)
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }
@@ -473,7 +479,8 @@ private struct HistoryChart: View {
                         .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                     }
                 }
-                if forecast {
+                // Only where the legend explains it: the battery chart keeps the axis but not the rule.
+                if forecast, !weather.isEmpty {
                     RuleMark(x: .value("Adesso", end))
                         .foregroundStyle(Color.secondary.opacity(0.6))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))

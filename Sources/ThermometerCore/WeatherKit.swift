@@ -219,6 +219,11 @@ public enum WeatherKit {
         return DateInterval(start: domain.lowerBound, end: domain.upperBound)
     }
 
+    /// Whether the hours reach past now: only then does a chart grow the forecast hours.
+    public static func hasForecast(_ hours: [WeatherHour], after now: Date) -> Bool {
+        hours.contains { $0.start > now }
+    }
+
     /// The service's line, broken where an hour is missing, as the readings break where a check is missing.
     public static func line(_ hours: [WeatherHour]) -> [WeatherLinePoint] {
         var points: [WeatherLinePoint] = []

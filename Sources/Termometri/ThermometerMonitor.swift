@@ -157,10 +157,10 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
                               now: now, rule: heater.configuration)
     }
 
-    /// Apple Weather's hours inside the window, for the outdoor thermometers' 24-hour charts.
-    func weatherHours(overlapping window: DateInterval) throws -> [WeatherHour] {
+    /// Apple Weather's hours that start inside the window, for the outdoor thermometers' 24-hour charts.
+    func weatherHours(startingIn window: DateInterval) throws -> [WeatherHour] {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
-        return try historyStore.weatherHours(overlapping: window)
+        return try historyStore.weatherHours(startingIn: window)
     }
 
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {

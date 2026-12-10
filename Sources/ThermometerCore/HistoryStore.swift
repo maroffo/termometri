@@ -333,7 +333,7 @@ public final class HistoryStore {
     }
 
     /// The hours of Apple Weather that start inside the interval, its ends included, oldest first.
-    public func weatherHours(overlapping interval: DateInterval) throws -> [WeatherHour] {
+    public func weatherHours(startingIn interval: DateInterval) throws -> [WeatherHour] {
         let statement = try prepare("""
             SELECT hour, temperature, humidity, cloud_cover, wind_speed, precipitation
             FROM weather_hours

@@ -117,8 +117,9 @@ Sui termometri esterni, con Apple Meteo attivo (Impostazioni › **Meteo**), i g
 grigia tratteggiata, e l’asse del tempo continua per 12 ore dopo adesso: una riga verticale
 segna adesso, e oltre la riga la linea è una previsione. Il grafico della batteria segue
 lo stesso asse, così i tre grafici restano allineati. Un’ora mancante interrompe la linea.
-Finché Apple Meteo non ha mandato ore, i grafici restano sulle sole 24 ore.
-Sotto i grafici compaiono il marchio  Weather e il link alle altre fonti dei dati, come
+L’asse si allunga solo se nello storico ci sono ore di Apple Meteo dopo adesso; altrimenti i
+grafici restano sulle 24 ore, con la sola linea del passato se ce n’è una.
+Sotto i grafici compaiono il marchio Apple Weather e il link alle altre fonti dei dati, come
 chiede Apple.
 
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
@@ -213,8 +214,8 @@ Serve un’iscrizione all’Apple Developer Program, che comprende 500.000 chiam
 condivise da tutte le app dell’iscrizione. Nel sito Apple Developer, sezione Certificates,
 Identifiers & Profiles (servono i ruoli Account Holder o Admin):
 
-1. In **Identifiers** registra un App ID esplicito (il Bundle ID è libero: non deve
-   coincidere con quello di Termometri) e, nella scheda **App Services**, spunta
+1. In **Identifiers** registra un App ID esplicito (il Bundle ID è libero: non serve
+   che coincida con quello di Termometri) e, nella scheda **App Services**, spunta
    WeatherKit: spuntarlo solo in Capabilities fa rispondere Apple con l’errore
    NOT_ENABLED.
 2. Sempre in **Identifiers** registra un **Services ID**. In Termometri va il suo
