@@ -47,7 +47,8 @@ final class HeaterAutomation: ObservableObject {
             state = try container.decodeIfPresent(HeaterRuleState.self, forKey: .state) ?? HeaterRuleState()
             outletID = try container.decodeIfPresent(String.self, forKey: .outletID)
             outlets = try container.decodeIfPresent(Set<String>.self, forKey: .outlets) ?? []
-            meterFollowUp = try container.decodeIfPresent(HeaterMeterFollowUp.self, forKey: .meterFollowUp)
+            // A follow-up that cannot be read is dropped alone: losing it costs one end counter, not the rule's state.
+            meterFollowUp = (try? container.decodeIfPresent(HeaterMeterFollowUp.self, forKey: .meterFollowUp)) ?? nil
         }
     }
 
@@ -242,9 +243,9 @@ final class HeaterAutomation: ObservableObject {
         // starts from a fresh reading.
         if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
-        // Nothing to switch, no outlet to leave, no counter to read again and nothing left on the hub: the hub is not
-        // asked anything.
-        guard isActive || isOpen || isMoving || meterFollowUp != nil || sceneCheck?.wanted != wanted else { return }
+        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything. A counter
+        // still settling is not a reason either: a session closed by turning the rule off keeps its switch-off reading.
+        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
                 problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento in Impostazioni › DIRIGERA."
@@ -568,11 +569,11 @@ final class HeaterAutomation: ObservableObject {
         followMeter(outletID: outletID, startedAt: startedAt, closedAt: date)
     }
 
-    /// The end counter of a session just closed is read again while it settles. Without a meter there is nothing to
-    /// read, and the follow-up would keep the hub asked every minute for a day.
+    /// The end counter of a session just closed is read again while it settles, from the chosen outlet's meter: for a
+    /// session on the outlet chosen before, none, as in `meterEnergy`.
     private func followMeter(outletID: String, startedAt: Date, closedAt: Date) {
-        guard environment.meterID() != nil else { return }
-        meterFollowUp = HeaterMeterFollowUp(outletID: outletID, startedAt: startedAt, closedAt: closedAt)
+        guard outletID == environment.outletID(), let meterID = environment.meterID() else { return }
+        meterFollowUp = HeaterMeterFollowUp(outletID: outletID, meterID: meterID, startedAt: startedAt, closedAt: closedAt)
         save()
     }
 
@@ -586,9 +587,10 @@ final class HeaterAutomation: ObservableObject {
         case .drop:
             endFollowUp(followUp)
         case .read(let last):
-            // Nothing read, from a meter or a hub that did not answer: the next step tries again.
-            guard let energy = await meterEnergy(hub: hub, outletID: followUp.outletID), meterFollowUp == followUp,
-                  let store = environment.store() else { return }
+            // Nothing read, from a hub or a meter that did not answer, or a meter the hub cannot reach and whose counter
+            // may be old: the next step tries again.
+            guard let meter = try? await hub.device(id: followUp.meterID), meter.isReachable, let energy = meter.totalEnergy,
+                  meterFollowUp == followUp, let store = environment.store() else { return }
             do {
                 if try store.settleHeaterSessionEnergy(outletID: followUp.outletID, startedAt: followUp.startedAt,
                                                        energy: energy) {

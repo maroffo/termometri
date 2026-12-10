@@ -90,7 +90,7 @@ struct HeaterRuleTests {
     /// longer absence within a day; never with the heater on, on another outlet or with the state unknown.
     static func meterFollowUp() throws {
         let closed = wednesday(10)
-        let followUp = HeaterMeterFollowUp(outletID: "plug_1", startedAt: wednesday(9, 40), closedAt: closed)
+        let followUp = HeaterMeterFollowUp(outletID: "plug_1", meterID: "meter_1", startedAt: wednesday(9, 40), closedAt: closed)
         func step(_ seconds: TimeInterval, outlet: String? = "plug_1", isOn: Bool? = false, isOpen: Bool = false)
             -> HeaterMeterFollowUp.Step {
             followUp.step(at: closed.addingTimeInterval(seconds), outlet: outlet, outletIsOn: isOn, isOpen: isOpen)

@@ -29,7 +29,7 @@ public struct HeaterActivity: Equatable, Sendable {
     }
 
     /// `latestEnd` gives, for a session's start, the moment the hub had switched it off at the latest. The energy keeps
-    /// the recorded ends: the meter's counter was read then, and it does not grow once the heater is off.
+    /// the recorded ends: the end counter is the highest one read while the outlet stayed off after the close.
     private init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, latestEnd: (Date) -> Date) {
         var cut: [DateInterval] = []
         var total = 0.0

@@ -438,6 +438,12 @@ struct ThermometerCoreTests {
             let end = start.addingTimeInterval(15 * 60)
             let metered = HeaterSessionRecord.Conditions(energy: 12.5, indoor: nil, outdoor: nil)
             let unknown = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            // An earlier session on the same outlet, closed with its own counters.
+            let earlier = start.addingTimeInterval(-3600)
+            try store.openHeaterSession(outletID: "plug_1", sensorID: UUID(), origin: .automatic, at: earlier,
+                                        conditions: .init(energy: 10.0, indoor: nil, outdoor: nil))
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: earlier, at: earlier.addingTimeInterval(600),
+                                         reason: .temperatureReached, conditions: .init(energy: 10.3, indoor: nil, outdoor: nil))
             /// Settles `energy` on `outlet`'s session: whether the row changed, and its end counter afterwards.
             func settle(_ outlet: String, _ energy: Double) throws -> (changed: Bool, end: Double?) {
                 let changed = try store.settleHeaterSessionEnergy(outletID: outlet, startedAt: start, energy: energy)
@@ -457,6 +463,9 @@ struct ThermometerCoreTests {
             let same = try settle("plug_1", 12.72)
             let lower = try settle("plug_1", 12.6)
             try expect(!same.changed && !lower.changed && lower.end == 12.72, "Uguale o più basso: nessun cambiamento")
+            let before = try store.heaterSessions(since: earlier).first { $0.startedAt == earlier }
+            try expect(before?.end?.energy == 10.3 && before?.start.energy == 10.0,
+                       "Un'accensione precedente sulla stessa presa resta com'era")
             let closed = try store.heaterSessions(since: start)[0]
             try expect(closed.end?.indoor == 19 && closed.end?.outdoor == 6 && closed.endedAt == end && closed.endReason == .quit,
                        "Il resto della chiusura resta com'era")

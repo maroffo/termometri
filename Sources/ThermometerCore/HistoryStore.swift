@@ -239,7 +239,8 @@ public final class HistoryStore {
     }
 
     /// A later reading of the meter for a closed session with a start counter. It becomes the end counter only if it is
-    /// not below the start and above the end recorded so far: a counter that went back changes nothing. Whether it did.
+    /// not below the start and above the end recorded so far: a counter that went back changes nothing. Returns whether
+    /// the end counter changed.
     public func settleHeaterSessionEnergy(outletID: String, startedAt: Date, energy: Double) throws -> Bool {
         let statement = try prepare("""
             UPDATE heater_sessions
