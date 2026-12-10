@@ -103,16 +103,16 @@ un’accensione è ancora in corso, è cominciata prima delle ultime 24 ore, non
 lettura del contatore all’inizio o alla fine, o se il contatore è tornato indietro. La
 lettura finale manca, per esempio, dopo un cambio di presa durante l’accensione; dopo
 uno stop del Mac o l’uscita da Termometri arriva al risveglio o alla riapertura, con la
-regola attiva, e manca se il termoventilatore era già di nuovo acceso o se era passato
-più di un giorno. Nei 10 minuti dopo uno spegnimento i kWh possono crescere di qualche
-Wh, mentre arriva la lettura finale. Sul termometro che guida la regola, senza
-accensioni l’intestazione dice “Nessuna accensione con questo termometro nelle ultime 24
-ore”: se la regola è stata spostata da poco, le accensioni precedenti restano sul
-termometro di prima. Nei grafici, un’accensione finisce al più tardi al primo
-spegnimento delle scene di sicurezza del DIRIGERA, la durata massima attuale più 5
-minuti dall’inizio o la fine della fascia oraria: vale per un’accensione rimasta aperta
-nello storico e per una chiusa solo al risveglio del Mac, dopo uno spegnimento non
-riuscito prima dello stop.
+regola attiva, e manca se il termoventilatore era già di nuovo acceso, se la regola lo
+riaccende prima che il contatore risponda o se era passato più di un giorno. Nei 10
+minuti dopo uno spegnimento i kWh possono crescere di qualche Wh, mentre arriva la
+lettura finale. Sul termometro che guida la regola, senza accensioni l’intestazione dice
+“Nessuna accensione con questo termometro nelle ultime 24 ore”: se la regola è stata
+spostata da poco, le accensioni precedenti restano sul termometro di prima. Nei grafici,
+un’accensione finisce al più tardi al primo spegnimento delle scene di sicurezza del
+DIRIGERA, la durata massima attuale più 5 minuti dall’inizio o la fine della fascia
+oraria: vale per un’accensione rimasta aperta nello storico e per una chiusa solo al
+risveglio del Mac, dopo uno spegnimento non riuscito prima dello stop.
 
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
 è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver
@@ -376,11 +376,12 @@ prima lettura della presa dopo il risveglio o la riapertura, se la presa è spen
 passato meno di un giorno (se nel frattempo il termoventilatore è stato acceso e spento
 a mano, quel consumo finisce nell’accensione chiusa). La lettura finale manca quando
 l’accensione viene chiusa senza comandare la presa, o quando, dopo uno stop o un’uscita,
-la presa è già di nuovo accesa alla rilettura; se la presa torna accesa nei 10 minuti
-dopo uno spegnimento normale, o se la regola viene disattivata, resta la lettura presa
-allo spegnimento. Un’accensione a mano risulta iniziata alla prima lettura che la vede,
-fino a un minuto dopo quella reale. Lo storico servirà a regolare soglie e durata.
-Termometri decide solo mentre è aperto e il Mac è sveglio.
+la presa è già di nuovo accesa alla rilettura o la regola la riaccende prima che il
+contatore risponda. Se la presa torna accesa nei 10 minuti dopo uno spegnimento, o se la
+regola viene disattivata, la rilettura si ferma e resta il valore più alto letto fino ad
+allora. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
+minuto dopo quella reale. Lo storico servirà a regolare soglie e durata. Termometri
+decide solo mentre è aperto e il Mac è sveglio.
 
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.

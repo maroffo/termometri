@@ -242,9 +242,11 @@ final class HeaterAutomation: ObservableObject {
         // The rule off for this outlet, also while moving to another one, and nothing running: the next activation
         // starts from a fresh reading.
         if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
+        // The same with nothing moving: the minute reads that would see the heater switched on by hand stop, so a
+        // counter still settling is given up and the session keeps the end it has.
+        if !isActive, !isOpen, !isMoving, let followUp = meterFollowUp { endFollowUp(followUp) }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
-        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything. A counter
-        // still settling is not a reason either: a session closed by turning the rule off keeps its switch-off reading.
+        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
         guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
@@ -259,6 +261,9 @@ final class HeaterAutomation: ObservableObject {
         } else {
             outletIsOn = nil
         }
+        // While the reading is still the followed outlet's, before a move to another one, and before deciding: a
+        // switch-on in this step would put the heater's draw on the counter.
+        await settleMeter(hub: hub)
         // Another outlet chosen: the rule moves there once nothing runs on the old one and it is seen off, or gone.
         if outletID != chosen, !isOpen, outletIsOn == false || missingReads >= 2 {
             outletID = nil
@@ -270,8 +275,6 @@ final class HeaterAutomation: ObservableObject {
                 forgetObservations()
             }
         }
-        // Before deciding: a switch-on in this step would put the heater's draw on the counter.
-        await settleMeter(hub: hub)
         let wantedNow = isActive ? safetyScenes(for: outletID ?? "") : []
         if let outletID, isActive || isOpen {
             await decideAndSwitch(hub: hub, outletID: outletID, outlet: outlet, isActive: isActive, wanted: wantedNow)
@@ -497,8 +500,8 @@ final class HeaterAutomation: ObservableObject {
         commit(next)
         outletIsOn = false
         let reading = configuration.sensorID.flatMap(environment.reading)
-        // No meter reading here: there is no time to wait for the hub again. The first step after the wake or the
-        // restart reads it.
+        // No meter reading here: there is no time to wait for the hub again. The steps after the wake or the restart
+        // try to read it while the outlet stays off: see HeaterMeterFollowUp.
         let conditions = HeaterSessionRecord.Conditions(energy: nil, indoor: reading?.temperature,
                                                         outdoor: environment.outdoorTemperature())
         record {
@@ -587,10 +590,20 @@ final class HeaterAutomation: ObservableObject {
         case .drop:
             endFollowUp(followUp)
         case .read(let last):
-            // Nothing read, from a hub or a meter that did not answer, or a meter the hub cannot reach and whose counter
-            // may be old: the next step tries again.
-            guard let meter = try? await hub.device(id: followUp.meterID), meter.isReachable, let energy = meter.totalEnergy,
-                  meterFollowUp == followUp, let store = environment.store() else { return }
+            let meter: DirigeraDevice
+            do {
+                meter = try await hub.device(id: followUp.meterID)
+            } catch DirigeraError.deviceNotFound {
+                // The meter left the hub, for example after pairing it again: no later step will find it either.
+                endFollowUp(followUp)
+                return
+            } catch {
+                // A hub that did not answer: a later step tries again.
+                return
+            }
+            // A meter the hub cannot reach may report an old counter: a later step tries again.
+            guard meter.isReachable, let energy = meter.totalEnergy, meterFollowUp == followUp,
+                  let store = environment.store() else { return }
             do {
                 if try store.settleHeaterSessionEnergy(outletID: followUp.outletID, startedAt: followUp.startedAt,
                                                        energy: energy) {
