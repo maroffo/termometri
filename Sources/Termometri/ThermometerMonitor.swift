@@ -50,6 +50,15 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         now: { Date() },
         calendar: .current
     ))
+    private(set) lazy var weather = AppleWeather(environment: AppleWeather.Environment(
+        client: WeatherKitClient(),
+        keys: WeatherKeychain(),
+        locate: { try await MacLocation().coordinate() },
+        store: { [unowned self] in self.historyStore },
+        now: { Date() },
+        timeZone: .autoupdatingCurrent,
+        calendar: .autoupdatingCurrent
+    ))
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -114,6 +123,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         // The outlet's meter comes from the device list: the sessions record its counter.
         dirigera.refresh()
         heater.start()
+        weather.start()
     }
 
     func renameSensor(_ id: UUID, to name: String) {
@@ -145,6 +155,12 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
         return HeaterActivity(sessions: try historyStore.heaterSessions(for: id, overlapping: window), window: window,
                               now: now, rule: heater.configuration)
+    }
+
+    /// Apple Weather's hours inside the window, for the outdoor thermometers' 24-hour charts.
+    func weatherHours(overlapping window: DateInterval) throws -> [WeatherHour] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.weatherHours(overlapping: window)
     }
 
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {

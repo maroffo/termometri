@@ -14,9 +14,18 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
 "$build_dir/HeaterRuleTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Tests/WeatherKitTests.swift -o "$build_dir/WeatherKitTests"
+"$build_dir/WeatherKitTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
   Sources/Termometri/StationKeychain.swift Sources/Termometri/WeatherService.swift Sources/Termometri/PWSSharing.swift \
   Tests/TestDefaults.swift Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Sources/Termometri/WeatherKeychain.swift Sources/Termometri/AppleWeather.swift \
+  Tests/TestDefaults.swift Tests/AppleWeatherTests.swift -o "$build_dir/AppleWeatherTests"
+"$build_dir/AppleWeatherTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   Sources/Termometri/WeatherService.swift Sources/Termometri/SettingsSection.swift \
   Tests/SettingsTests.swift -o "$build_dir/SettingsTests"

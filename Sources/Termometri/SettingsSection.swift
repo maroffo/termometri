@@ -3,7 +3,7 @@
 import Foundation
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case pwsweather, windy, dirigera, presence, heater
+    case pwsweather, windy, weather, dirigera, presence, heater
 
     var id: Self { self }
 
@@ -11,6 +11,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .pwsweather: return "PWSweather"
         case .windy: return "Windy.com"
+        case .weather: return "Meteo"
         case .dirigera: return "DIRIGERA"
         case .presence: return "Presenza"
         case .heater: return "Termoventilatore"
@@ -21,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .pwsweather: return "icloud.and.arrow.up"
         case .windy: return "wind"
+        case .weather: return "cloud.sun"
         case .dirigera: return "house"
         case .presence: return "iphone.radiowaves.left.and.right"
         case .heater: return "heater.vertical"

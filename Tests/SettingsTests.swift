@@ -15,11 +15,19 @@ struct SettingsTests {
     static func main() {
         do {
             try thermometerSection()
-            print("1 test impostazioni superato, nessuna finestra e nessuna preferenza.")
+            try sidebar()
+            print("2 test impostazioni superati, nessuna finestra e nessuna preferenza.")
         } catch {
             fputs("Test impostazioni fallito: \(error)\n", stderr)
             exit(1)
         }
+    }
+
+    /// The weather sits with the other online services, before the house's devices.
+    static func sidebar() throws {
+        try check(SettingsSection.allCases == [.pwsweather, .windy, .weather, .dirigera, .presence, .heater],
+                  "Ordine della barra laterale")
+        try check(SettingsSection.weather.title == "Meteo", "Titolo della sezione Meteo")
     }
 
     /// The button opens the section of what the window's labels show, and otherwise where the thermometer could be used.

@@ -1,4 +1,4 @@
-// ABOUTME: Settings window with a sidebar: PWSweather, Windy, DIRIGERA, presence and the heater rule, one section each
+// ABOUTME: Settings window with a sidebar: PWSweather, Windy, Apple Weather, DIRIGERA, presence and the heater rule
 // ABOUTME: One window for the app, opened from the panel's gear button or a thermometer window at the section it needs
 import AppKit
 import SwiftUI
@@ -74,6 +74,8 @@ private struct SettingsView: View {
             PWSSharingView(sharing: monitor.sharing, sensors: monitor.sensors)
         case .windy:
             PWSSharingView(sharing: monitor.windySharing, sensors: monitor.sensors)
+        case .weather:
+            WeatherKitView(weather: monitor.weather)
         case .dirigera:
             DirigeraView(connection: monitor.dirigera, heater: monitor.heater)
         case .presence:

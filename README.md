@@ -9,11 +9,13 @@ LYWSD03MMC e mostra le misure nella barra dei menu.
 - Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
 - Storico locale in SQLite, conservato tra un avvio e l’altro.
 - Condivisione opzionale delle letture esterne con PWSweather e Windy.com.
+- Temperatura e umidità di Apple Meteo, con 12 ore di previsione, nei grafici dei
+  termometri esterni (WeatherKit, opzionale).
 - Collegamento a un hub IKEA DIRIGERA e regola che accende e spegne il termoventilatore
   secondo un termometro.
 
-L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth e
-SQLite di macOS, senza dipendenze esterne.
+L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth,
+Core Location, CryptoKit e SQLite di macOS, senza dipendenze esterne.
 
 ## Requisiti
 
@@ -110,6 +112,14 @@ DIRIGERA, la durata massima attuale più 5 minuti dall’inizio o la fine della 
 oraria: vale per un’accensione rimasta aperta nello storico e per una chiusa solo al
 risveglio del Mac, dopo uno spegnimento non riuscito prima dello stop.
 
+Sui termometri esterni, con Apple Meteo attivo (Impostazioni › **Meteo**), i grafici delle
+24 ore di temperatura e umidità mostrano anche i valori orari di Apple Meteo, come linea
+grigia tratteggiata, e l’asse del tempo continua per 12 ore dopo adesso: una riga verticale
+segna adesso, e oltre la riga la linea è una previsione. Il grafico della batteria segue
+lo stesso asse, così i tre grafici restano allineati. Un’ora mancante interrompe la linea.
+Sotto i grafici compaiono il marchio  Weather e il link alle altre fonti dei dati, come
+chiede Apple.
+
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
 è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver
 registrato durante le assenze. Aprire il dettaglio, cambiare periodo e rinominare
@@ -133,7 +143,7 @@ scattare l’avviso.
 
 L’ingranaggio nel pannello, o `⌘,` a pannello aperto, apre le **Impostazioni**: una
 finestra con una sezione per ogni servizio nella barra laterale, PWSweather, Windy.com,
-DIRIGERA, Presenza e Termoventilatore. La finestra si riapre sull’ultima sezione
+Meteo, DIRIGERA, Presenza e Termoventilatore. La finestra si riapre sull’ultima sezione
 vista finché l’app resta aperta. Il dettaglio di un termometro dice se è condiviso online o se comanda il
 termoventilatore, e **Impostazioni…** apre la sezione che lo riguarda: Termoventilatore
 se lo comanda, Windy.com se è condiviso solo lì, altrimenti PWSweather per un termometro
@@ -193,6 +203,45 @@ Per pubblicare le stesse letture sui due servizi, scegli lo stesso termometro
 usato per PWSweather. I due invii hanno credenziali, conferme e interruttori
 separati. Windy può impiegare fino a 15 minuti per mostrare una nuova stazione
 sulla mappa. Il link alla mappa è nella scheda della stazione.
+
+## Meteo (Apple WeatherKit)
+
+Termometri chiede ad Apple Meteo le ore da 24 ore fa a 12 ore dopo adesso, tramite
+l’[API web di WeatherKit](https://developer.apple.com/documentation/weatherkitrestapi).
+Serve un’iscrizione all’Apple Developer Program, che comprende 500.000 chiamate al mese
+condivise da tutte le app dell’iscrizione. Nel sito Apple Developer, sezione Certificates,
+Identifiers & Profiles (servono i ruoli Account Holder o Admin):
+
+1. In **Identifiers** registra un App ID esplicito e, nella scheda **App Services**,
+   spunta WeatherKit: spuntarlo solo in Capabilities fa rispondere Apple con l’errore
+   NOT_ENABLED.
+2. Sempre in **Identifiers** registra un **Services ID**.
+3. In **Keys** crea una chiave con WeatherKit e scarica il file `.p8`: si può scaricare
+   una volta sola. Annota l’ID della chiave (10 caratteri) e il Team ID, che trovi in
+   Membership details.
+4. In Impostazioni › **Meteo** inserisci Team ID, Services ID e ID della chiave, premi
+   **Scegli la chiave .p8…**, poi **Usa la posizione del Mac** e infine **Salva e abilita**.
+
+La chiave privata viene controllata (deve essere una chiave P-256) e salvata nel
+Portachiavi; Termometri non la scrive altrove, e il file `.p8` può tornare dove lo tieni.
+Ogni richiesta porta un token firmato con la chiave, valido un’ora. La posizione viene
+chiesta a Core Location solo quando premi il pulsante, la prima volta con il permesso di
+macOS, e viene arrotondata a due decimali (circa un chilometro) prima di salvarla e di
+inviarla ad Apple, insieme al fuso orario del Mac.
+
+Termometri chiede il meteo all’avvio, poi una volta all’ora, al primo controllo dopo
+l’ora piena: circa 720 chiamate al mese. Dopo un errore riprova al quarto d’ora
+successivo. La sezione Meteo mostra l’esito dell’ultima richiesta e l’ora dell’ultimo
+aggiornamento riuscito; l’errore NOT_ENABLED indica dove spuntare WeatherKit.
+**Disattiva** ferma le richieste e conserva la chiave; **Dimentica la chiave** la
+cancella dal Portachiavi e disattiva il meteo.
+
+Ogni ora ricevuta viene salvata nello storico locale con temperatura, umidità,
+nuvolosità, vento, pioggia, la posizione e l’ora della richiesta, così si distingue una
+previsione da un valore scritto dopo quell’ora; una richiesta successiva sostituisce le
+ore che riceve di nuovo. Nota: il contratto dell’Apple Developer Program (allegato 8,
+§1.6) consente di conservare i dati di WeatherKit solo in modo temporaneo; valuta se lo
+storico locale è compatibile con il tuo uso.
 
 ## Termoventilatore (IKEA DIRIGERA)
 
@@ -394,8 +443,14 @@ scene di queste), l’accensione in corso della regola o a mano con il ritardo d
 scena di sicurezza, l’ultimo comando, un eventuale spegnimento in attesa di conferma e
 l’eventuale pausa.
 
-Tutte le letture storiche e le accensioni del termoventilatore (tabella
-`heater_sessions`) sono conservate, senza cancellazioni automatiche, in:
+Per Apple Meteo, la chiave privata è nel servizio Portachiavi
+`local.max.Termometri.weatherkit`; alla voce `weatherkit.v1` delle preferenze ci sono
+Team ID, Services ID, ID della chiave, la posizione arrotondata, se il meteo è attivo e
+l’ora dell’ultimo aggiornamento riuscito.
+
+Tutte le letture storiche, le accensioni del termoventilatore (tabella
+`heater_sessions`) e le ore di Apple Meteo (tabella `weather_hours`) sono conservate,
+senza cancellazioni automatiche, in:
 
 ```text
 ~/Library/Application Support/Termometri/history.sqlite
@@ -415,8 +470,10 @@ zsh test.sh
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
-condivisione PWSweather (con il termometro proposto nel menu), sezione delle Impostazioni
-aperta dal dettaglio di un termometro, collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
+condivisione PWSweather (con il termometro proposto nel menu), sezioni delle Impostazioni
+(ordine e sezione aperta dal dettaglio di un termometro), Apple Meteo (token firmato,
+richiesta, risposte ed errori, orari delle richieste, ore nello storico, asse del tempo
+con la previsione, chiave nel Portachiavi, posizione), collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
 segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore
 (tabella di decisione, sessioni nello storico, sfondo e riepilogo delle accensioni nei
@@ -425,7 +482,8 @@ interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi e le preferenze sono sostituiti in memoria; i test della presenza ricevono
 avvistamenti finti, senza Bluetooth;
-quelli dell’automazione usano un DIRIGERA finto e uno storico in un file temporaneo.
+quelli dell’automazione usano un DIRIGERA finto e uno storico in un file temporaneo,
+quelli di Apple Meteo un client WeatherKit finto e chiavi create sul momento.
 I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
 non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
@@ -438,7 +496,8 @@ Per verificare l’hardware, chiudi l’app Xiaomi, apri Termometri e attendi 60
 Confronta sensori e misure con i display fisici. Controlla anche il messaggio
 con Bluetooth spento e la ripresa della ricerca dopo la riaccensione.
 Un invio reale a PWSweather richiede una stazione, una chiave valida e attivazione
-esplicita nell’app.
+esplicita nell’app. Per verificare Apple Meteo, confronta la temperatura di adesso nel
+grafico del termometro esterno con quella dell’app Meteo per lo stesso luogo.
 Per verificare il DIRIGERA, abbina l’hub, scegli la presa e confronta stato e potenza
 con l’app IKEA Home smart; controlla anche l’impronta del certificato con il comando
 riportato più sopra, nel capitolo Termoventilatore (IKEA DIRIGERA). Per provare la regola senza aspettare il freddo, alza la
