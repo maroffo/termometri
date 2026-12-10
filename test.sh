@@ -15,7 +15,7 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   -I "$build_dir" -L "$build_dir" -lThermometerCore \
   Sources/Termometri/StationKeychain.swift Sources/Termometri/WeatherService.swift Sources/Termometri/PWSSharing.swift \
-  Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
+  Tests/TestDefaults.swift Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   Sources/Termometri/WeatherService.swift Sources/Termometri/SettingsSection.swift \

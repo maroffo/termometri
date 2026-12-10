@@ -92,7 +92,7 @@ struct PWSSharingTests {
             try await windyTransport()
             try await independentDestinations()
             try await proposedSensor()
-            print("9 test condivisione superati, nessun invio esterno e nessun accesso al Portachiavi reale.")
+            print("9 test condivisione superati, nessun invio esterno, nessun accesso al Portachiavi reale e nessuna preferenza su disco.")
         } catch {
             fputs("Test condivisione fallito: \(error)\n", stderr)
             exit(1)
@@ -101,9 +101,7 @@ struct PWSSharingTests {
 
     @MainActor
     private static func withSharing(_ body: @MainActor (PWSSharing, TestKeys, TestUploader, UserDefaults) async throws -> Void) async throws {
-        let domain = "TermometriSharingTests.\(UUID())"
-        let defaults = UserDefaults(suiteName: domain)!
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = MemoryDefaults()
         let keys = TestKeys()
         let uploader = TestUploader()
         let sharing = PWSSharing(defaults: defaults, keys: keys, uploader: uploader)
