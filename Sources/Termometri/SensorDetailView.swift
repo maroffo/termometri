@@ -121,7 +121,7 @@ private struct SensorDetailView: View {
                                 HistoryChart(points: points, period: period, metric: metric, end: chartEnd,
                                              extremes: metric == .temperature ? extremes : nil,
                                              heaterPeriods: metric == .battery ? [] : heaterActivity?.periods ?? [],
-                                             heaterSummary: metric == .temperature ? heaterSummary : nil)
+                                             heaterSummary: metric == .temperature ? heaterHeadline : nil)
                             }
                         }
                         if let first = points.first, let last = points.last {
@@ -142,8 +142,8 @@ private struct SensorDetailView: View {
         }
         .onChange(of: period) { _ in reloadHistory() }
         .onChange(of: sensor?.measurement?.timestamp) { _ in reloadHistory() }
-        // A session that opens or closes moves the bands even with no new reading.
-        .onReceive(monitor.heater.$state.map { [$0.session?.startedAt, $0.manualSince] }.removeDuplicates().dropFirst()) { _ in
+        // A session written to the history moves the bands even with no new reading.
+        .onReceive(monitor.heater.$sessionsRevision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
     }
@@ -191,31 +191,28 @@ private struct SensorDetailView: View {
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    /// The header line of the 24-hour temperature chart: what the heater did, or that it stayed off for the thermometer
-    /// leading the rule now.
-    private var heaterSummary: String? {
-        guard let heaterActivity else { return nil }
-        if let summary = heaterActivity.summary { return summary }
-        return monitor.heater.leadingSensorID == sensorID ? "Termoventilatore mai acceso nelle ultime 24 ore" : nil
+    /// The header line of the 24-hour temperature chart.
+    private var heaterHeadline: String? {
+        heaterActivity?.headline(leadsRule: monitor.heater.leadingSensorID == sensorID)
     }
 
     private func reloadHistory() {
         chartEnd = Date()
+        // Apart from the readings: if only the sessions cannot be read, the charts stay, without bands.
+        heaterActivity = period == .day
+            ? try? monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
+                                                                             end: chartEnd), now: chartEnd)
+            : nil
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
             dailyTemperatures = period == .year
                 ? try monitor.dailyTemperatures(for: sensorID, days: period.calendarDays(relativeTo: chartEnd), now: chartEnd) : []
             extremes = period == .month ? try monitor.temperatureExtremes(for: sensorID, period: period, now: chartEnd) : nil
-            heaterActivity = period == .day
-                ? try monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
-                                                                                end: chartEnd), now: chartEnd)
-                : nil
             historyError = nil
         } catch {
             points = []
             dailyTemperatures = []
             extremes = nil
-            heaterActivity = nil
             historyError = "Impossibile leggere lo storico. Le letture correnti restano disponibili."
         }
     }
@@ -397,11 +394,12 @@ private struct HistoryChart: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let heaterSummary {
+            // The legend: the summary on the temperature chart, the bands' meaning on the others that show them.
+            if let legend = heaterSummary ?? (heaterPeriods.isEmpty ? nil : "Termoventilatore acceso") {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(Self.heaterTint).frame(width: 14, height: 10)
                         .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.orange.opacity(0.4), lineWidth: 0.5))
-                    Text(heaterSummary)
+                    Text(legend)
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }

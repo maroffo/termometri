@@ -98,10 +98,14 @@ le ultime misure delle versioni precedenti, se presenti, senza duplicarle.
 Nei grafici delle 24 ore di temperatura e umidità, uno sfondo arancione chiaro segna
 quando il termoventilatore era acceso, automaticamente o a mano: compare sul termometro
 che guidava la regola in quell’accensione. L’intestazione della temperatura riassume
-minuti, numero di accensioni e, se la presa misura i consumi, i kWh; i kWh mancano se
-un’accensione è ancora in corso o è cominciata prima delle 24 ore. Un’accensione rimasta
-aperta nello storico si ferma alla durata massima più 5 minuti, quando la scena di
-sicurezza del DIRIGERA ha già spento la presa.
+minuti, numero di accensioni e, se la presa misura i consumi, i kWh. I kWh mancano se
+un’accensione è ancora in corso, è cominciata prima delle ultime 24 ore o non ha la
+lettura del contatore alla fine (per esempio dopo uno stop del Mac o l’uscita da
+Termometri). Sul termometro che guida la regola, senza accensioni l’intestazione dice
+“Nessuna accensione con questo termometro nelle ultime 24 ore”: se la regola è stata
+spostata da poco, le accensioni precedenti restano sul termometro di prima. Nei grafici,
+un’accensione rimasta aperta nello storico finisce alla durata massima attuale più 5
+minuti, quando la scena di sicurezza del DIRIGERA ha già spento la presa.
 
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
 è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver

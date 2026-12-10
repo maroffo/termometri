@@ -68,6 +68,8 @@ public struct HeaterRuleConfiguration: Codable, Equatable, Sendable {
     public var maxOnDuration: TimeInterval {
         didSet { maxOnDuration = Self.clamped(maxOnDuration, Self.maxOnRange) }
     }
+    /// When the hub's safety scene B switches off after a switch-on, with the current maximum duration.
+    public var safetyOffAfter: TimeInterval { maxOnDuration + Self.sceneExtra }
     public var window: DailyWindow {
         didSet { if !window.isValid { window = Self.defaultWindow } }
     }

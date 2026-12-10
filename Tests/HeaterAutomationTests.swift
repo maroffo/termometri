@@ -1,6 +1,7 @@
 // ABOUTME: Tests for the app's heater automation: switching through a scripted hub, safety scenes, sessions, sleep and quit
 // ABOUTME: No hub, Bluetooth or preferences on disk: the hub is a fake, preferences live in memory, the history in a temp file
 import AppKit
+import Combine
 import Foundation
 @testable import ThermometerCore
 
@@ -238,7 +239,8 @@ struct HeaterAutomationTests {
             try await scenesWhileOpen()
             try await settledSwitchOn()
             try await leadingSensorMenu()
-            print("33 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await sessionsSignal()
+            print("34 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -573,6 +575,27 @@ struct HeaterAutomationTests {
         automation.setLeadingSensor(leader.id)
         try check(automation.leadingSensorID == leader.id && rig.make().leadingSensorID == leader.id,
                   "picking the old leader again turns the rule back on")
+    }
+
+    /// The charts reload on this signal: it comes after the history write, so a reload finds the session as it is now.
+    @MainActor
+    static func sessionsSignal() async throws {
+        let (rig, automation) = try enabledRig()
+        defer { rig.cleanUp() }
+        final class Seen { var sessions: [[HeaterSessionRecord]] = [] }
+        let seen = Seen()
+        let watch = automation.$sessionsRevision.dropFirst().sink { _ in seen.sessions.append(rig.recorded) }
+        defer { watch.cancel() }
+        await automation.tick()
+        rig.advance(60)
+        await automation.tick()
+        try check(rig.hub.outletIsOn && seen.sessions.count == 1 && seen.sessions[0].count == 1
+                  && seen.sessions[0][0].endedAt == nil, "one signal, after the open session is written: \(seen.sessions)")
+        rig.advance(11 * 60)
+        rig.temperature = 19.2
+        await automation.tick()
+        try check(seen.sessions.count == 2 && seen.sessions[1].first?.endedAt == rig.now,
+                  "another one, after the close is written: \(seen.sessions)")
     }
 
     @MainActor

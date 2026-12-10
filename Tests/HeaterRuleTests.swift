@@ -499,6 +499,10 @@ struct HeaterRuleTests {
         try check(!defaults.isEnabled && defaults.sensorID == nil && defaults.onBelow == 18 && defaults.hysteresis == 1
                   && defaults.maxOnDuration == 3600 && defaults.manualPause == 7200, "defaults: \(defaults)")
         try check(defaults.window == DailyWindow(startMinute: 450, endMinute: 1200, weekdays: Set(1...7)), "window")
+        var longer = defaults
+        longer.maxOnDuration = 5400
+        try check(defaults.safetyOffAfter == 3900 && longer.safetyOffAfter == 5700,
+                  "the hub's scene B switches off 5 minutes after the maximum duration")
         let empty = try JSONDecoder().decode(HeaterRuleConfiguration.self, from: Data("{}".utf8))
         try check(empty == defaults, "missing keys take the defaults")
         let absurd = try JSONDecoder().decode(HeaterRuleConfiguration.self, from: Data(

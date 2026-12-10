@@ -56,6 +56,8 @@ final class HeaterAutomation: ObservableObject {
 
     @Published private(set) var configuration: HeaterRuleConfiguration
     @Published private(set) var state: HeaterRuleState
+    /// Grows after each session written to the history, so the charts reload once the row is there.
+    @Published private(set) var sessionsRevision = 0
     /// The outlet as the rule last read it, and when; nil when the hub could not say.
     @Published private(set) var outletIsOn: Bool?
     @Published private(set) var outletReadAt: Date?
@@ -569,6 +571,7 @@ final class HeaterAutomation: ObservableObject {
         guard let store = environment.store() else { return }
         do {
             try write(store)
+            sessionsRevision += 1
         } catch {
             problem = "Impossibile salvare l’accensione del termoventilatore nello storico."
         }
