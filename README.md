@@ -20,7 +20,7 @@ SQLite di macOS, senza dipendenze esterne.
 - macOS 13 o successivo, su un Mac con Apple Silicon. I Mac Intel non sono supportati.
 - Bluetooth attivo e sensori raggiungibili dal Mac.
 - Swift 6 o successivo e Command Line Tools di Xcode.
-- Facoltativo, per la sezione Termoventilatore: un hub IKEA DIRIGERA nella stessa rete
+- Facoltativo, per comandare il termoventilatore: un hub IKEA DIRIGERA nella stessa rete
   e, su macOS 15 e successivi, il permesso di accesso alla rete locale.
 
 Il protocollo è stato verificato su LYWSD03MMC con hardware B1.4 e firmware
@@ -69,7 +69,8 @@ i 32 °C. Ora della lettura, batteria ed errori compaiono solo quando c’è un 
 Accanto all’icona nella barra dei menu compare la temperatura del sensore esterno
 in evidenza nel pannello, finché la sua misura non è vecchia.
 
-Seleziona un termometro per assegnargli un nome e aprire i grafici.
+Fai clic su un termometro nel pannello per aprirne il dettaglio: nome, posizione
+(Interno o Esterno) e grafici.
 Salvare un nome vuoto ripristina quello originale. Ogni sensore mantiene anche
 un identificativo breve. I problemi di connessione sono indicati per sensore;
 dopo 30 minuti senza aggiornamenti, la misura viene segnalata come vecchia.
@@ -113,6 +114,16 @@ livello il LYWSD03MMC non garantisce connessioni affidabili. Il freddo abbassa l
 tensione, quindi un sensore esterno che continua a completare le letture non fa
 scattare l’avviso.
 
+## Impostazioni
+
+L’ingranaggio nel pannello, o `⌘,` a pannello aperto, apre le **Impostazioni**: una
+finestra con una sezione per ogni servizio nella barra laterale, PWSweather, Windy.com,
+DIRIGERA, Presenza e Termoventilatore. La finestra si riapre sull’ultima sezione
+vista finché l’app resta aperta. Il dettaglio di un termometro dice se è condiviso online o se comanda il
+termoventilatore, e **Impostazioni…** apre la sezione che lo riguarda: Termoventilatore
+se lo comanda, Windy.com se è condiviso solo lì, altrimenti PWSweather per un termometro
+esterno e Termoventilatore per uno interno.
+
 ## PWSweather
 
 La condivisione è inizialmente disattivata. Per attivarla:
@@ -120,17 +131,19 @@ La condivisione è inizialmente disattivata. Per attivarla:
 1. Crea una stazione su [PWSweather](https://www.pwsweather.com/), scegliendo
    consapevolmente la posizione pubblica, e recupera la sua chiave API.
 2. Nel dettaglio del termometro imposta Posizione su Esterno.
-3. Inserisci identificativo della stazione e chiave API, poi premi Salva e abilita.
+3. In Impostazioni › **PWSweather** scegli il termometro (il menu elenca solo quelli
+   esterni), inserisci identificativo della stazione e chiave API, poi premi Salva e abilita.
 
-Si condivide un solo sensore di riferimento. Selezionarne un altro sostituisce
-il precedente. Gli invii iniziano dalla prossima nuova lettura e includono
+Si condivide un solo sensore di riferimento. Sceglierne un altro e premere Salva e
+abilita sostituisce il precedente. Gli invii iniziano dalla prossima nuova lettura e includono
 temperatura, umidità, data UTC, identificativo della stazione e versione del software.
 La temperatura viene convertita in Fahrenheit per il protocollo di invio.
 Nomi personali, identificativi Bluetooth, batteria e storico locale non vengono inviati.
 
 Non ci sono letture Bluetooth aggiuntive, invii retroattivi o tentativi automatici
 ripetuti. In caso di errore si riprova con la successiva nuova lettura.
-Il pannello mostra gli errori e l’ora dell’ultima ricezione confermata;
+La sezione **PWSweather** delle Impostazioni (e allo stesso modo **Windy.com**) mostra
+gli errori e l’ora dell’ultima ricezione confermata;
 una risposta HTTP 200 da sola non viene considerata una conferma.
 
 Disattiva condivisione annulla l’eventuale invio pendente. Impostare il sensore
@@ -154,32 +167,33 @@ e i controlli di qualità dipendono da PWSweather.
 
 1. Crea una stazione in [My Stations](https://stations.windy.com/) e scegli la
    posizione che vuoi mostrare su Windy.
-2. Nel dettaglio del termometro esterno, apri la sezione **Windy.com**.
-3. Usa l’identificativo e la password che trovi nella scheda della stazione.
+2. Nel dettaglio del termometro imposta Posizione su Esterno.
+3. Apri Impostazioni › **Windy.com** e scegli il termometro esterno.
+4. Usa l’identificativo e la password che trovi nella scheda della stazione.
    La password della stazione è distinta dalla chiave API dell’account.
-4. Premi **Salva e abilita**. L’app invia dalla prossima lettura temperatura
+5. Premi **Salva e abilita**. L’app invia dalla prossima lettura temperatura
    in °C, umidità e orario a [Windy Stations API v2](https://stations.windy.com/api-reference).
 
-Per pubblicare le stesse letture sui due servizi, configuralo sul sensore già
+Per pubblicare le stesse letture sui due servizi, scegli lo stesso termometro
 usato per PWSweather. I due invii hanno credenziali, conferme e interruttori
 separati. Windy può impiegare fino a 15 minuti per mostrare una nuova stazione
 sulla mappa. Il link alla mappa è nella scheda della stazione.
 
 ## Termoventilatore (IKEA DIRIGERA)
 
-Nel dettaglio dei termometri interni, la sezione **Termoventilatore** collega
-Termometri a un hub IKEA DIRIGERA nella rete di casa e permette di scegliere la
-presa del termoventilatore, anche una presa Matter di altre marche già aggiunta
-al DIRIGERA. Hub e presa sono unici per il Mac: la sezione compare nel dettaglio
-di ogni termometro interno, ma mostra sempre la stessa configurazione.
-La **Regola**, descritta più sotto, accende e spegne la presa secondo un termometro.
+Nelle Impostazioni, la sezione **DIRIGERA** collega Termometri a un hub IKEA
+DIRIGERA nella rete di casa e permette di scegliere la presa del termoventilatore,
+anche una presa Matter di altre marche già aggiunta al DIRIGERA. La sezione
+**Termoventilatore** imposta la regola, descritta più sotto, che accende e spegne la
+presa secondo un termometro; la sezione **Presenza** sceglie i dispositivi che dicono
+se sei vicino al Mac.
 
 1. Inserisci l’indirizzo del DIRIGERA: il nome che l’hub annuncia in rete
    (per esempio `gw2-….local`) oppure il suo indirizzo IPv4.
 2. Premi **Abbina**, poi il pulsante sotto il DIRIGERA entro due minuti.
-3. Scegli la presa nell’elenco.
+3. Scegli la presa nel menu **Presa del termoventilatore**.
 
-La sezione mostra lo stato della presa letto all’avvio, dopo l’abbinamento e a ogni
+La sezione **DIRIGERA** mostra lo stato della presa letto all’avvio, dopo l’abbinamento e a ogni
 **Aggiorna**: accesa o spenta e, se la presa misura i consumi, la potenza assorbita, con
 l’ora della lettura. Con la regola attiva lo stato segue la lettura della regola, ogni
 minuto, senza la potenza: premi **Aggiorna** per vederla fino alla lettura successiva. Su macOS 15 e successivi,
@@ -232,7 +246,7 @@ fida del primo che riceve.
 token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
 dell’hub.
 
-Nella stessa sezione, **Presenza** permette di scegliere il tuo iPhone o Apple Watch.
+La sezione **Presenza** permette di scegliere il tuo iPhone o Apple Watch.
 Termometri ascolta il loro segnale Bluetooth senza collegarsi. Compaiono i dispositivi
 Apple vicini che macOS conosce per nome, di solito quelli del tuo account, in ordine di
 nome con quelli scelti in cima. Sei considerato vicino al Mac quando almeno un
@@ -252,16 +266,17 @@ segnali Bluetooth registrati dal tuo iPhone potrebbe farti risultare vicino: per
 questo la regola del termoventilatore ha comunque una durata massima. Dopo un
 aggiornamento di macOS l’identificativo di un dispositivo può cambiare: se uno scelto
 non si sente più e c’è un dispositivo con lo stesso nome, **Riseleziona** usa quello
-nuovo. L’ascolto resta attivo finché c’è un dispositivo scelto, anche a finestra
-chiusa, oppure mentre è aperto il dettaglio di un termometro interno; a finestra chiusa
-tiene solo i segnali dei dispositivi scelti. Senza dispositivi scelti, o con il
+nuovo. L’ascolto resta attivo finché c’è un dispositivo scelto, anche a Impostazioni
+chiuse, oppure mentre è aperta la sezione Presenza; fuori da quella sezione tiene solo
+i segnali dei dispositivi scelti. Senza dispositivi scelti, o con il
 Bluetooth spento, la presenza è sconosciuta e per la regola conta come assenza.
 
 ### Regola
 
-Per comandare il termoventilatore, nel dettaglio del termometro della stanza attiva
-**Comanda il termoventilatore con questo termometro**. La regola segue un solo
-termometro: attivarla nel dettaglio di un altro la sposta lì. Con la regola attiva,
+Per comandare il termoventilatore, in Impostazioni › **Termoventilatore** scegli il
+termometro della stanza nel menu **Termometro che comanda il termoventilatore**, che
+elenca i termometri interni; **Nessuno, regola spenta** la disattiva. La regola segue
+un solo termometro: sceglierne un altro la sposta lì. Con la regola attiva,
 ogni minuto Termometri legge dal DIRIGERA lo stato della presa e decide:
 
 - accende quando la temperatura è sotto la soglia (predefinita 18 °C), tutti i giorni
@@ -273,7 +288,8 @@ ogni minuto Termometri legge dal DIRIGERA lo stato della presa e decide:
   per la temperatura raggiunta resta acceso almeno 10 minuti, gli altri motivi
   spengono subito.
 
-Soglia, temperatura di spegnimento e durata massima si cambiano nella sezione; la fascia
+Soglia, temperatura di spegnimento e durata massima si cambiano nella sezione
+**Termoventilatore**; la fascia
 oraria è fissa: tutti i giorni dalle 7:30 alle 20:00. Durante un’accensione il termometro
 della regola viene letto ogni 5 minuti con un collegamento diretto, senza ricerca; i
 quarti d’ora restano al controllo di tutti i termometri. Fuori da un’accensione non ci
@@ -292,7 +308,7 @@ il cui nome comincia con “Termometri: ”, che sono ancora scene di sicurezza 
 riguardano una presa seguita dalla regola: le tue restano, e così una scena di
 Termometri rinominata nell’app IKEA, che diventa tua (Termometri ne crea un’altra). Se
 una scena di Termometri cambia forma ma tiene il nome, Termometri non ne crea copie: la
-sezione chiede di cancellarla dall’app IKEA, e fino ad allora il termoventilatore resta
+sezione **Termoventilatore** chiede di cancellarla dall’app IKEA, e fino ad allora il termoventilatore resta
 spento. Con la regola spenta e la presa accesa o irraggiungibile, Termometri continua a
 leggerla, e a rileggere le scene, ogni minuto finché non la vede spenta, poi cancella le
 scene. L’ora delle scene è quella del DIRIGERA, che deve avere lo stesso fuso orario del Mac.
@@ -384,11 +400,12 @@ zsh test.sh
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
 persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
-condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
+condivisione PWSweather (con il termometro proposto nel menu), sezione delle Impostazioni
+aperta dal dettaglio di un termometro, collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
 segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore
 (tabella di decisione, sessioni nello storico) e automazione (scene prima di accendere,
-comandi falliti, ripresa dopo un riavvio, interventi a mano, stop e uscita).
+comandi falliti, ripresa dopo un riavvio, interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi, e per il DIRIGERA, la presenza e la regola anche le preferenze, sono
 sostituiti in memoria; i test della presenza ricevono avvistamenti finti, senza Bluetooth;
@@ -408,7 +425,7 @@ Un invio reale a PWSweather richiede una stazione, una chiave valida e attivazio
 esplicita nell’app.
 Per verificare il DIRIGERA, abbina l’hub, scegli la presa e confronta stato e potenza
 con l’app IKEA Home smart; controlla anche l’impronta del certificato con il comando
-della sezione Termoventilatore. Per provare la regola senza aspettare il freddo, alza la
+riportato più sopra, nel capitolo Termoventilatore (IKEA DIRIGERA). Per provare la regola senza aspettare il freddo, alza la
 soglia sopra la temperatura della stanza: entro due minuti la presa si accende e le due
 scene “Termometri: …” compaiono nell’app IKEA; riporta poi la soglia al valore di prima.
 

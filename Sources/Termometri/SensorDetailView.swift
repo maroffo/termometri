@@ -1,3 +1,5 @@
+// ABOUTME: A thermometer's window: name, indoor or outdoor placement, current reading and the history charts
+// ABOUTME: Says whether the thermometer is shared online or leads the heater rule, and opens that settings section
 import AppKit
 import Charts
 import SwiftUI
@@ -7,7 +9,7 @@ import ThermometerCore
 final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
     private var windows: [UUID: NSWindow] = [:]
 
-    func show(sensorID: UUID, monitor: ThermometerMonitor) {
+    func show(sensorID: UUID, monitor: ThermometerMonitor, openSettings: @escaping (SettingsSection) -> Void) {
         if let window = windows[sensorID] {
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -21,7 +23,8 @@ final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
         window.title = "Termometri · Dettaglio"
         window.minSize = NSSize(width: 660, height: 650)
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: SensorDetailView(monitor: monitor, sensorID: sensorID))
+        window.contentViewController = NSHostingController(
+            rootView: SensorDetailView(monitor: monitor, sensorID: sensorID, openSettings: openSettings))
         window.delegate = self
         windows[sensorID] = window
         window.center()
@@ -32,6 +35,8 @@ final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let id = windows.first(where: { $0.value === window })?.key else { return }
+        // Tear the views down now, as SettingsWindow does, so nothing they hold outlives the window.
+        window.contentViewController = nil
         windows[id] = nil
     }
 }
@@ -42,6 +47,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 private struct SensorDetailView: View {
     @ObservedObject var monitor: ThermometerMonitor
     let sensorID: UUID
+    let openSettings: (SettingsSection) -> Void
     @ViewState private var draftName = ""
     @ViewState private var period: HistoryPeriod = .day
     @ViewState private var points: [HistoryPoint] = []
@@ -77,13 +83,8 @@ private struct SensorDetailView: View {
                     if let error = monitor.storageError {
                         Text(error).font(.callout).foregroundStyle(.orange)
                     }
-                    PWSSharingView(sharing: monitor.sharing, sensor: sensor)
-                    if sensor.placement == .outdoor {
-                        PWSSharingView(sharing: monitor.windySharing, sensor: sensor)
-                    } else {
-                        HeaterAutomationView(connection: monitor.dirigera, presence: monitor.presence, heater: monitor.heater,
-                                             sensorID: sensor.id)
-                    }
+                    SensorUsesView(sensor: sensor, sharing: monitor.sharing, windySharing: monitor.windySharing,
+                                   heater: monitor.heater, openSettings: openSettings)
                     Divider()
                     HStack {
                         Text("Storico").font(.title3.bold())
@@ -194,6 +195,41 @@ private struct SensorDetailView: View {
             dailyTemperatures = []
             extremes = nil
             historyError = "Impossibile leggere lo storico. Le letture correnti restano disponibili."
+        }
+    }
+}
+
+/// What the app does with this thermometer, set in the settings: shared online, or leading the heater rule.
+private struct SensorUsesView: View {
+    let sensor: SensorSnapshot
+    @ObservedObject var sharing: PWSSharing
+    @ObservedObject var windySharing: PWSSharing
+    @ObservedObject var heater: HeaterAutomation
+    let openSettings: (SettingsSection) -> Void
+
+    private var sharedOn: [PWSSharing] { [sharing, windySharing].filter { $0.shares(sensor.id) } }
+    private var leads: Bool { heater.leadingSensorID == sensor.id }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(sharedOn, id: \.service) { sharing in
+                    Label("Condiviso su \(sharing.service.title)", systemImage: "icloud.and.arrow.up")
+                }
+                if leads {
+                    Label("Comanda il termoventilatore", systemImage: "heater.vertical")
+                }
+                if sharedOn.isEmpty, !leads {
+                    Text(sensor.placement == .outdoor ? "Non condiviso online." : "Non comanda il termoventilatore.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            Spacer()
+            Button("Impostazioni…") {
+                openSettings(.forThermometer(isOutdoor: sensor.placement == .outdoor,
+                                             sharedOn: sharedOn.map(\.service), leads: leads))
+            }
         }
     }
 }

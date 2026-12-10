@@ -1,16 +1,8 @@
+// ABOUTME: Sharing of one outdoor thermometer with PWSweather or Windy: configuration, Keychain credentials, uploads
+// ABOUTME: One upload per new reading of the chosen thermometer, never retried or backdated; the key stays in the Keychain
 import Combine
 import Foundation
 import ThermometerCore
-
-enum WeatherService: String {
-    case pwsweather, windy
-
-    var title: String { self == .windy ? "Windy.com" : "PWSweather" }
-    var credential: String { self == .windy ? "Password della stazione" : "Chiave API della stazione" }
-    var setupURL: URL {
-        URL(string: self == .windy ? "https://stations.windy.com/" : "https://www.pwsweather.com/")!
-    }
-}
 
 @MainActor
 final class PWSSharing: ObservableObject {
@@ -76,6 +68,21 @@ final class PWSSharing: ObservableObject {
         return true
     }
 
+    /// The thermometer the settings menu shows: the user's choice while it is outdoor, else the one last shared while it
+    /// is outdoor, else the first outdoor one.
+    func proposedSensor(among sensors: [SensorSnapshot], preferring choice: UUID? = nil) -> UUID? {
+        let outdoor = sensors.filter { $0.placement == .outdoor }
+        for candidate in [choice, configuration.sensorID] {
+            if let candidate, outdoor.contains(where: { $0.id == candidate }) { return candidate }
+        }
+        return outdoor.first?.id
+    }
+
+    /// Whether the readings of this thermometer are being shared now.
+    func shares(_ sensorID: UUID) -> Bool {
+        configuration.isEnabled && configuration.sensorID == sensorID
+    }
+
     func disable() {
         cancelPending()
         configuration.isEnabled = false
@@ -89,7 +96,7 @@ final class PWSSharing: ObservableObject {
         let key: String
         do {
             guard let saved = try keys.read(stationID: configuration.stationID), !saved.isEmpty else {
-                message = "Credenziali non trovate. Inseriscile nelle impostazioni di condivisione."
+                message = "Credenziali non trovate: inseriscile qui sopra e premi Salva e abilita."
                 return
             }
             key = saved

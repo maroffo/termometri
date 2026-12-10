@@ -91,7 +91,8 @@ struct PWSSharingTests {
             try await transport()
             try await windyTransport()
             try await independentDestinations()
-            print("8 test condivisione superati, nessun invio esterno e nessun accesso al Portachiavi reale.")
+            try await proposedSensor()
+            print("9 test condivisione superati, nessun invio esterno e nessun accesso al Portachiavi reale.")
         } catch {
             fputs("Test condivisione fallito: \(error)\n", stderr)
             exit(1)
@@ -172,6 +173,36 @@ struct PWSSharingTests {
             sharing.receive(try sample(at: now.addingTimeInterval(1)), from: sensor, now: now)
             count = await uploader.count
             try check(count == 1, "Disattivare interrompe gli invii")
+        }
+    }
+
+    /// Il menu delle impostazioni propone il termometro condiviso finché è esterno, altrimenti il primo esterno.
+    @MainActor
+    static func proposedSensor() async throws {
+        try await withSharing { sharing, _, _, _ in
+            let inside = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+            let first = outdoor()
+            let second = outdoor()
+            try check(sharing.proposedSensor(among: [inside]) == nil, "Nessun termometro esterno, nessuna proposta")
+            try check(sharing.proposedSensor(among: [inside, first, second]) == first.id, "Senza scelta, il primo esterno")
+            try check(sharing.saveAndEnable(sensor: second, stationID: "TEST", apiKey: "FAKE_SECRET"), "Attivazione")
+            try check(sharing.proposedSensor(among: [inside, first, second]) == second.id, "Il termometro condiviso")
+            sharing.disable()
+            try check(sharing.proposedSensor(among: [inside, first, second]) == second.id, "Anche a condivisione disattivata")
+            var moved = second
+            moved.placement = .indoor
+            try check(sharing.proposedSensor(among: [inside, first, moved]) == first.id, "Diventato interno: il primo esterno")
+            try check(sharing.proposedSensor(among: [inside, first]) == first.id, "Sparito dall’elenco: il primo esterno")
+            let third = outdoor()
+            try check(sharing.proposedSensor(among: [first, second, third], preferring: third.id) == third.id,
+                      "La scelta nel menu resta finché è esterna")
+            try check(sharing.proposedSensor(among: [first, moved, third], preferring: moved.id) == first.id,
+                      "Scelta diventata interna: si torna alla proposta")
+            try check(sharing.proposedSensor(among: [first, second], preferring: third.id) == second.id,
+                      "Scelta sparita: il termometro condiviso")
+            try check(!sharing.shares(second.id), "Condivisione disattivata: non condivide")
+            try check(sharing.saveAndEnable(sensor: second, stationID: "TEST", apiKey: ""), "Riattivazione")
+            try check(sharing.shares(second.id) && !sharing.shares(first.id), "Condivide solo il termometro scelto")
         }
     }
 

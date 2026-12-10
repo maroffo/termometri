@@ -37,7 +37,7 @@ public enum DirigeraError: Error, LocalizedError, Equatable {
         case .malformedResponse:
             return "Il DIRIGERA ha risposto in un formato che Termometri non riconosce. Un aggiornamento dell’hub potrebbe aver cambiato l’API."
         case .deviceNotFound:
-            return "La presa scelta non è più sul DIRIGERA. Scegline un’altra nella sezione Termoventilatore."
+            return "La presa scelta non è più sul DIRIGERA. Scegline un’altra in Impostazioni › DIRIGERA."
         }
     }
 }

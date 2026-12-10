@@ -1,42 +1,33 @@
-// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice, presence and rule
-// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; switching is left to HeaterAutomation
+// ABOUTME: DIRIGERA section of the settings: pairing, certificate fingerprint, address and the heater's outlet
+// ABOUTME: Shows the outlet as the hub reported it at the last refresh, or as the rule reads it each minute; switching is left to HeaterAutomation
 import SwiftUI
 import ThermometerCore
 
-private typealias HeaterViewState<Value> = SwiftUI.State<Value>
+private typealias DirigeraViewState<Value> = SwiftUI.State<Value>
 
-struct HeaterAutomationView: View {
+struct DirigeraView: View {
     @ObservedObject var connection: DirigeraConnection
-    let presence: PresenceMonitor
     @ObservedObject var heater: HeaterAutomation
-    let sensorID: UUID
-    @HeaterViewState private var host = ""
+    @DirigeraViewState private var host = ""
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Collega Termometri all’hub IKEA DIRIGERA per accendere e spegnere la presa del termoventilatore secondo la regola qui sotto. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if connection.isPaired {
-                    pairedContent
-                } else {
-                    pairingContent
-                }
-                HStack {
-                    if connection.isPairing || connection.isLoading { ProgressView().controlSize(.small) }
-                    Text(connection.message).font(.callout)
-                }
-                Divider()
-                HeaterPresenceView(presence: presence)
-                Divider()
-                HeaterRuleView(heater: heater, sensorID: sensorID, hasOutlet: connection.configuration.outletID != nil)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Collega Termometri all’hub IKEA DIRIGERA per accendere e spegnere la presa del termoventilatore secondo la regola della sezione Termoventilatore. Il collegamento resta nella rete di casa, senza cloud.")
+                .font(.callout).foregroundStyle(.secondary)
+            Label(connection.isPaired ? "DIRIGERA abbinato" : "DIRIGERA non abbinato",
+                  systemImage: connection.isPaired ? "checkmark.circle" : "circle")
+                .font(.callout)
+            if connection.isPaired {
+                pairedContent
+            } else {
+                pairingContent
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label("Termoventilatore · \(connection.isPaired ? "DIRIGERA abbinato" : "DIRIGERA non abbinato")",
-                  systemImage: "heater.vertical")
+            HStack {
+                if connection.isPairing || connection.isLoading { ProgressView().controlSize(.small) }
+                Text(connection.message).font(.callout)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             if connection.isPaired, host.isEmpty { host = connection.configuration.host ?? "" }
             if connection.isPaired, connection.devicesFetchedAt == nil { connection.refresh() }

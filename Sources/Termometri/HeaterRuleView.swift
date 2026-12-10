@@ -1,27 +1,30 @@
-// ABOUTME: Rule part of the "Termoventilatore" section: which thermometer leads, thresholds, maximum duration
+// ABOUTME: Termoventilatore section of the settings: which thermometer leads the rule, thresholds, maximum duration
 // ABOUTME: Shows whether the rule keeps the heater on, its last action with the reason, and what stops it from acting
 import SwiftUI
 import ThermometerCore
 
 struct HeaterRuleView: View {
     @ObservedObject var heater: HeaterAutomation
-    let sensorID: UUID
-    let hasOutlet: Bool
+    @ObservedObject var connection: DirigeraConnection
+    let sensors: [SensorSnapshot]
 
     private var configuration: HeaterRuleConfiguration { heater.configuration }
-    private var leads: Bool { configuration.isEnabled && configuration.sensorID == sensorID }
+    private var hasOutlet: Bool { connection.configuration.outletID != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Regola").font(.headline)
-            Toggle("Comanda il termoventilatore con questo termometro",
-                   isOn: Binding(get: { leads }, set: { heater.setRule(on: sensorID, $0) }))
-                .disabled(!hasOutlet && !leads)
+            let choices = heater.menuChoices(among: sensors, hasOutlet: hasOutlet)
+            Picker("Termometro che comanda il termoventilatore",
+                   selection: Binding(get: { heater.leadingSensorID }, set: { heater.setLeadingSensor($0) })) {
+                Text("Nessuno, regola spenta").tag(UUID?.none)
+                ForEach(choices, id: \.id) { sensor in
+                    Text(sensor.displayName).tag(Optional(sensor.id))
+                }
+            }
+            .frame(maxWidth: 480)
+            .disabled(choices.isEmpty && heater.leadingSensorID == nil)
             if !hasOutlet {
-                Text("Abbina il DIRIGERA e scegli la presa per attivare la regola.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if configuration.isEnabled, configuration.sensorID != sensorID {
-                Text("Ora la regola segue un altro termometro: attivandola qui passa a questo.")
+                Text("Abbina il DIRIGERA e scegli la presa nella sezione DIRIGERA per attivare la regola.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Stepper(value: Binding(get: { configuration.onBelow }, set: { heater.setOnBelow($0) }),
@@ -64,7 +67,7 @@ struct HeaterRuleView: View {
         let end = Self.time(window.endMinute)
         let scene = Int((configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra) / 60)
         let pause = Int(configuration.manualPause / 3600)
-        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
+        return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac (dispositivi scelti nella sezione Presenza) e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
     }
 
     private static func time(_ minute: Int) -> String {

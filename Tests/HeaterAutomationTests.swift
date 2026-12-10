@@ -237,7 +237,8 @@ struct HeaterAutomationTests {
             try await sceneListSettles()
             try await scenesWhileOpen()
             try await settledSwitchOn()
-            print("32 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await leadingSensorMenu()
+            print("33 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -516,6 +517,64 @@ struct HeaterAutomationTests {
                   "new scene B before the old one goes: \(log)")
     }
 
+    /// The settings menu: a thermometer moves the rule there and turns it on, "none" turns it off and keeps the rest.
+    @MainActor
+    static func leadingSensorMenu() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let automation = rig.make()
+        try check(automation.leadingSensorID == nil, "off by default: no thermometer leads")
+        automation.setLeadingSensor(rig.sensor)
+        try check(automation.leadingSensorID == rig.sensor && automation.configuration.isEnabled,
+                  "a thermometer turns the rule on there")
+        let other = UUID()
+        automation.setLeadingSensor(other)
+        try check(automation.leadingSensorID == other, "another thermometer moves it")
+        try check(rig.make().leadingSensorID == other, "the move is saved")
+        var writes = rig.defaults.writes
+        automation.setLeadingSensor(other)
+        for _ in 0..<5 { await Task.yield() }
+        try check(rig.defaults.writes == writes && automation.leadingSensorID == other,
+                  "picking the leading thermometer again saves nothing")
+        automation.setOnBelow(16.5)
+        automation.setLeadingSensor(nil)
+        try check(automation.leadingSensorID == nil && !automation.configuration.isEnabled
+                  && automation.configuration.sensorID == other && automation.configuration.onBelow == 16.5,
+                  "none turns it off and keeps the thermometer and the thresholds")
+        try check(rig.make().leadingSensorID == nil, "the choice is saved")
+        writes = rig.defaults.writes
+        automation.setLeadingSensor(nil)
+        for _ in 0..<5 { await Task.yield() }
+        try check(rig.defaults.writes == writes && !automation.configuration.isEnabled
+                  && automation.configuration.sensorID == other, "none twice saves nothing")
+
+        // The menu lists the indoor thermometers and the leading one even if set outdoor since;
+        // with no outlet, only the leading one, so the rule can be turned off but not moved.
+        var inside = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        inside.placement = .indoor
+        let unplaced = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        var outside = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        outside.placement = .outdoor
+        var leader = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        leader.placement = .outdoor
+        let sensors = [inside, unplaced, outside, leader]
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id],
+                  "rule off: the indoor thermometers")
+        try check(automation.menuChoices(among: sensors, hasOutlet: false).isEmpty, "rule off, no outlet: none to pick")
+        automation.setLeadingSensor(leader.id)
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id, leader.id],
+                  "an outdoor leader stays in the menu")
+        try check(automation.menuChoices(among: sensors, hasOutlet: false).map(\.id) == [leader.id],
+                  "no outlet: only the leader, so the rule is not moved")
+        automation.setLeadingSensor(nil)
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id]
+                  && automation.menuChoices(among: sensors, hasOutlet: false).isEmpty,
+                  "rule off again: the old outdoor leader leaves the menu")
+        automation.setLeadingSensor(leader.id)
+        try check(automation.leadingSensorID == leader.id && rig.make().leadingSensorID == leader.id,
+                  "picking the old leader again turns the rule back on")
+    }
+
     @MainActor
     static func hubProblems() async throws {
         let (rig, automation) = try enabledRig()
@@ -523,12 +582,15 @@ struct HeaterAutomationTests {
         rig.hub.failDevice(.unauthorized)
         await automation.tick()
         try check(rig.hubFailures == [.unauthorized], "the connection hears about a token the hub refuses")
-        try check(automation.problem == DirigeraError.unauthorized.errorDescription, "problem shown")
+        try check(automation.problem == DirigeraError.unauthorized.errorDescription! + " Abbina di nuovo è in Impostazioni › DIRIGERA.",
+                  "problem shown, with where to pair again: \(automation.problem ?? "-")")
 
         rig.hub.failDevice(.certificateMismatch)
         rig.advance(60)
         await automation.tick()
         try check(rig.hubFailures == [.unauthorized, .certificateMismatch], "and about another certificate")
+        try check(automation.problem == DirigeraError.certificateMismatch.errorDescription! + " Abbina di nuovo è in Impostazioni › DIRIGERA.",
+                  "the certificate problem says where too: \(automation.problem ?? "-")")
 
         rig.hub.failDevice(nil)
         rig.hubAvailable = false

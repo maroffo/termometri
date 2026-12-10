@@ -1,3 +1,5 @@
+// ABOUTME: Menu bar app entry: the panel, the thermometer detail windows and the single Settings window
+// ABOUTME: Also the panel's heater line and status text, and a minute clock that keeps the menu bar label current
 import AppKit
 import SwiftUI
 import ThermometerCore
@@ -6,13 +8,18 @@ import ThermometerCore
 struct TermometriApp: App {
     @StateObject private var monitor = ThermometerMonitor()
     @StateObject private var detailWindows = DetailWindows()
+    @StateObject private var settingsWindow = SettingsWindow()
     @StateObject private var clock = MinuteClock()
 
     var body: some Scene {
         MenuBarExtra {
-            ThermometersView(monitor: monitor, heater: monitor.heater) { id in
-                detailWindows.show(sensorID: id, monitor: monitor)
-            }
+            ThermometersView(monitor: monitor, heater: monitor.heater, openSensor: { id in
+                detailWindows.show(sensorID: id, monitor: monitor) { section in
+                    settingsWindow.show(section, monitor: monitor)
+                }
+            }, openSettings: {
+                settingsWindow.show(monitor: monitor)
+            })
         } label: {
             MenuBarLabel(sensors: monitor.sensors, errors: monitor.errors, now: clock.now)
         }
@@ -45,6 +52,7 @@ struct ThermometersView: View {
     @ObservedObject var monitor: ThermometerMonitor
     @ObservedObject var heater: HeaterAutomation
     let openSensor: (UUID) -> Void
+    let openSettings: () -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -66,7 +74,8 @@ struct ThermometersView: View {
                 heater: heaterLine,
                 canRefresh: monitor.canRefresh,
                 refresh: monitor.refresh,
-                open: openSensor
+                open: openSensor,
+                openSettings: openSettings
             )
         }
     }
