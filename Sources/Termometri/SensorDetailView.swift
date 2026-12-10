@@ -2,6 +2,7 @@
 // ABOUTME: Says whether the thermometer is shared online or leads the heater rule, and opens that settings section
 import AppKit
 import Charts
+import Combine
 import SwiftUI
 import ThermometerCore
 
@@ -53,6 +54,8 @@ private struct SensorDetailView: View {
     @ViewState private var points: [HistoryPoint] = []
     @ViewState private var dailyTemperatures: [DailyTemperature] = []
     @ViewState private var extremes: TemperatureExtremes?
+    /// The heater's periods on in the 24-hour view, for the thermometer that led them.
+    @ViewState private var heaterActivity: HeaterActivity?
     @ViewState private var chartEnd = Date()
     @ViewState private var historyError: String?
 
@@ -116,7 +119,9 @@ private struct SensorDetailView: View {
                                 DailyTemperatureChart(days: dailyTemperatures, end: chartEnd)
                             } else {
                                 HistoryChart(points: points, period: period, metric: metric, end: chartEnd,
-                                             extremes: metric == .temperature ? extremes : nil)
+                                             extremes: metric == .temperature ? extremes : nil,
+                                             heaterPeriods: metric == .battery ? [] : heaterActivity?.periods ?? [],
+                                             heaterSummary: metric == .temperature ? heaterSummary : nil)
                             }
                         }
                         if let first = points.first, let last = points.last {
@@ -137,6 +142,10 @@ private struct SensorDetailView: View {
         }
         .onChange(of: period) { _ in reloadHistory() }
         .onChange(of: sensor?.measurement?.timestamp) { _ in reloadHistory() }
+        // A session that opens or closes moves the bands even with no new reading.
+        .onReceive(monitor.heater.$state.map { [$0.session?.startedAt, $0.manualSince] }.removeDuplicates().dropFirst()) { _ in
+            if period == .day { reloadHistory() }
+        }
     }
 
     private func header(_ sensor: SensorSnapshot) -> some View {
@@ -182,6 +191,14 @@ private struct SensorDetailView: View {
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    /// The header line of the 24-hour temperature chart: what the heater did, or that it stayed off for the thermometer
+    /// leading the rule now.
+    private var heaterSummary: String? {
+        guard let heaterActivity else { return nil }
+        if let summary = heaterActivity.summary { return summary }
+        return monitor.heater.leadingSensorID == sensorID ? "Termoventilatore mai acceso nelle ultime 24 ore" : nil
+    }
+
     private func reloadHistory() {
         chartEnd = Date()
         do {
@@ -189,11 +206,16 @@ private struct SensorDetailView: View {
             dailyTemperatures = period == .year
                 ? try monitor.dailyTemperatures(for: sensorID, days: period.calendarDays(relativeTo: chartEnd), now: chartEnd) : []
             extremes = period == .month ? try monitor.temperatureExtremes(for: sensorID, period: period, now: chartEnd) : nil
+            heaterActivity = period == .day
+                ? try monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
+                                                                                end: chartEnd), now: chartEnd)
+                : nil
             historyError = nil
         } catch {
             points = []
             dailyTemperatures = []
             extremes = nil
+            heaterActivity = nil
             historyError = "Impossibile leggere lo storico. Le letture correnti restano disponibili."
         }
     }
@@ -358,6 +380,11 @@ private struct HistoryChart: View {
     let metric: ChartMetric
     let end: Date
     var extremes: TemperatureExtremes?
+    var heaterPeriods: [DateInterval] = []
+    var heaterSummary: String?
+
+    /// Light enough that the lines and points stay readable on top of it.
+    static let heaterTint = Color.orange.opacity(0.14)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -370,6 +397,14 @@ private struct HistoryChart: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let heaterSummary {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 2).fill(Self.heaterTint).frame(width: 14, height: 10)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.orange.opacity(0.4), lineWidth: 0.5))
+                    Text(heaterSummary)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
             if let extremes {
                 HStack(spacing: 12) {
                     Label("Min \(describe(extremes.minimum))", systemImage: "arrow.down").foregroundStyle(.blue)
@@ -378,6 +413,11 @@ private struct HistoryChart: View {
                 .font(.caption)
             }
             Chart {
+                // By position: two sessions on two outlets can cover the same minutes.
+                ForEach(Array(heaterPeriods.enumerated()), id: \.offset) { _, period in
+                    RectangleMark(xStart: .value("Acceso dalle", period.start), xEnd: .value("Acceso fino alle", period.end))
+                        .foregroundStyle(Self.heaterTint)
+                }
                 ForEach(points) { point in
                     LineMark(
                         x: .value("Data", point.timestamp),

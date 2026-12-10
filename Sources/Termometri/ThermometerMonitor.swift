@@ -140,6 +140,14 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         return try historyStore.dailyTemperatures(for: id, days: days, now: now)
     }
 
+    /// The heater sessions this thermometer led inside the window, for the bands of the 24-hour charts.
+    func heaterActivity(for id: UUID, window: DateInterval, now: Date) throws -> HeaterActivity {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        let openLimit = heater.configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra
+        return HeaterActivity(sessions: try historyStore.heaterSessions(for: id, overlapping: window), window: window,
+                              now: now, openLimit: openLimit)
+    }
+
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
         return try historyStore.temperatureExtremes(for: id, period: period, now: now)

@@ -249,6 +249,27 @@ public final class HistoryStore {
             """)
         defer { sqlite3_finalize(statement) }
         try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        return try sessions(from: statement)
+    }
+
+    /// The sessions led by one thermometer that touch the interval: begun before its end, and still open or ended after
+    /// its start; oldest first.
+    public func heaterSessions(for sensorID: UUID, overlapping interval: DateInterval) throws -> [HeaterSessionRecord] {
+        let statement = try prepare("""
+            SELECT outlet_id, started_at, sensor_id, origin, start_energy, start_indoor, start_outdoor,
+                   ended_at, end_reason, end_energy, end_indoor, end_outdoor
+            FROM heater_sessions
+            WHERE sensor_id = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)
+            ORDER BY started_at, outlet_id
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_text(statement, 1, sensorID.uuidString, -1, transient))
+        try check(sqlite3_bind_double(statement, 2, interval.end.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 3, interval.start.timeIntervalSince1970))
+        return try sessions(from: statement)
+    }
+
+    private func sessions(from statement: OpaquePointer) throws -> [HeaterSessionRecord] {
         var sessions: [HeaterSessionRecord] = []
         while true {
             let result = sqlite3_step(statement)

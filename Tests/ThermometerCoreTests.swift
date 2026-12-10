@@ -36,12 +36,14 @@ struct ThermometerCoreTests {
             try nextScheduledCheckShown()
             try sessionReads()
             try heaterSessions()
+            try heaterSessionsOverlapping()
+            try heaterActivity()
             try historyGaps()
             try historyStorageError()
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("28 test superati.")
+            print("30 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -488,6 +490,131 @@ struct ThermometerCoreTests {
             try expect(later.map(\.startedAt) == [manualStart], "Solo le sessioni iniziate dal momento richiesto")
             let all = try reopened.heaterSessions(since: start.addingTimeInterval(-1))
             try expect(all.map(\.startedAt) == [start, end, end, manualStart], "Dalla più vecchia")
+        }
+    }
+
+    /// The sessions of one thermometer that touch a window: also those begun before it and those still open.
+    static func heaterSessionsOverlapping() throws {
+        try withStore { store, _ in
+            let studio = UUID()
+            let camera = UUID()
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            let window = DateInterval(start: t0, duration: 86_400)
+            let none = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            func session(_ sensor: UUID, _ start: TimeInterval, _ end: TimeInterval?, outlet: String = "plug_1") throws {
+                let begin = t0.addingTimeInterval(start)
+                try store.openHeaterSession(outletID: outlet, sensorID: sensor, origin: .automatic, at: begin, conditions: none)
+                if let end {
+                    try store.closeHeaterSession(outletID: outlet, startedAt: begin, at: t0.addingTimeInterval(end),
+                                                 reason: .temperatureReached, conditions: none)
+                }
+            }
+            try session(studio, -7200, -3600)            // ended before the window
+            try session(studio, -600, 0, outlet: "plug_2") // ended exactly at its start
+            try session(studio, -3600, 600)              // across its start
+            try session(studio, 3600, 4500)              // inside
+            try session(camera, 3600, 4500, outlet: "plug_3") // another thermometer
+            try session(studio, 80_000, nil)             // still open
+            try session(studio, 86_400, 87_000)          // begun exactly at its end
+            let found = try store.heaterSessions(for: studio, overlapping: window)
+            try expect(found.map { $0.startedAt.timeIntervalSince(t0) } == [-3600, 3600, 80_000],
+                       "Solo le accensioni del termometro che toccano la finestra, dalla più vecchia: \(found.map { $0.startedAt.timeIntervalSince(t0) })")
+            let other = try store.heaterSessions(for: camera, overlapping: window)
+            try expect(other.count == 1, "Ogni termometro le sue")
+        }
+    }
+
+    /// Bands cut to the window, open sessions up to now but not past the hub's safety scene, energy only when whole.
+    static func heaterActivity() throws {
+        try withStore { store, _ in
+            let sensor = UUID()
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            let window = DateInterval(start: t0, duration: 86_400)
+            let now = window.end
+            let limit: TimeInterval = 65 * 60
+            func session(_ start: TimeInterval, _ end: TimeInterval?, energy: (Double?, Double?) = (nil, nil),
+                         outlet: String = "plug_1") throws {
+                let begin = t0.addingTimeInterval(start)
+                try store.openHeaterSession(outletID: outlet, sensorID: sensor, origin: .automatic, at: begin,
+                                            conditions: .init(energy: energy.0, indoor: nil, outdoor: nil))
+                if let end {
+                    try store.closeHeaterSession(outletID: outlet, startedAt: begin, at: t0.addingTimeInterval(end),
+                                                 reason: .temperatureReached,
+                                                 conditions: .init(energy: energy.1, indoor: nil, outdoor: nil))
+                }
+            }
+            func activity() throws -> HeaterActivity {
+                HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
+                               now: now, openLimit: limit)
+            }
+            let empty = try activity()
+            try expect(empty == HeaterActivity(sessions: [], window: window, now: now, openLimit: limit)
+                       && empty.periods.isEmpty && empty.count == 0 && empty.energy == nil && empty.summary == nil,
+                       "Nessuna accensione: nessuna fascia e nessun riepilogo")
+
+            // This morning's two sessions: 18 and 15 minutes, 0,238 and 0,201 kWh.
+            try session(1000, 1000 + 18 * 60, energy: (0.0, 0.238))
+            try session(4000, 4000 + 15 * 60, energy: (0.254, 0.455))
+            var result = try activity()
+            try expect(result.periods == [DateInterval(start: t0.addingTimeInterval(1000), duration: 18 * 60),
+                                          DateInterval(start: t0.addingTimeInterval(4000), duration: 15 * 60)],
+                       "Una fascia per accensione: \(result.periods)")
+            try expect(result.count == 2 && result.duration == 33 * 60, "Due accensioni, 33 minuti")
+            try expect(abs((result.energy ?? 0) - 0.439) < 0.000_001, "Energia sommata, \(result.energy ?? -1)")
+            try expect(result.summary == "Termoventilatore acceso 33 min in 2 accensioni · 0,44 kWh",
+                       "Riepilogo: \(result.summary ?? "-")")
+
+            // A session without a meter: time still counts, the energy is no longer known.
+            try session(8000, 8000 + 60 * 60, outlet: "plug_2")
+            result = try activity()
+            try expect(result.count == 3 && result.duration == 93 * 60 && result.energy == nil
+                       && result.summary == "Termoventilatore acceso 1 h 33 min in 3 accensioni",
+                       "Senza contatore niente kWh: \(result.summary ?? "-")")
+        }
+        try withStore { store, _ in
+            let sensor = UUID()
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            let window = DateInterval(start: t0, duration: 86_400)
+            let limit: TimeInterval = 65 * 60
+            let metered = HeaterSessionRecord.Conditions(energy: 1.0, indoor: nil, outdoor: nil)
+            // Across the start of the window: the band and the minutes are cut, the energy cannot be.
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .manual, at: t0.addingTimeInterval(-600),
+                                        conditions: metered)
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: t0.addingTimeInterval(-600), at: t0.addingTimeInterval(300),
+                                         reason: .manual, conditions: .init(energy: 1.2, indoor: nil, outdoor: nil))
+            // Still open and running now.
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .automatic, at: t0.addingTimeInterval(3600),
+                                        conditions: metered)
+            // Open but forgotten long ago: drawn only up to the safety scene's switch-off.
+            try store.openHeaterSession(outletID: "plug_2", sensorID: sensor, origin: .automatic, at: t0.addingTimeInterval(-3600),
+                                        conditions: metered)
+            let now = t0.addingTimeInterval(3600 + 20 * 60)
+            let result = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
+                                        now: now, openLimit: limit)
+            try expect(result.periods == [DateInterval(start: t0, duration: 5 * 60),
+                                          DateInterval(start: t0, duration: 5 * 60),
+                                          DateInterval(start: t0.addingTimeInterval(3600), duration: 20 * 60)],
+                       "Tagliate alla finestra, aperta fino a ora, dimenticata fino alla scena: \(result.periods)")
+            try expect(result.count == 3 && result.duration == 30 * 60 && result.energy == nil,
+                       "Minuti nella finestra, energia sconosciuta")
+            try expect(result.summary == "Termoventilatore acceso 30 min in 3 accensioni", "Riepilogo: \(result.summary ?? "-")")
+            let past = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
+                                      now: t0.addingTimeInterval(-7200), openLimit: limit)
+            try expect(past.periods.isEmpty || past.periods.allSatisfy { $0.duration > 0 }, "Mai fasce vuote")
+        }
+        // One session, one minute and less.
+        try withStore { store, _ in
+            let sensor = UUID()
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            let window = DateInterval(start: t0, duration: 86_400)
+            let none = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .automatic, at: t0.addingTimeInterval(60),
+                                        conditions: none)
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: t0.addingTimeInterval(60), at: t0.addingTimeInterval(80),
+                                         reason: .presenceLost, conditions: none)
+            let result = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
+                                        now: window.end, openLimit: 3900)
+            try expect(result.summary == "Termoventilatore acceso meno di 1 min in 1 accensione", "Riepilogo: \(result.summary ?? "-")")
         }
     }
 

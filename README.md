@@ -95,6 +95,14 @@ numero di letture effettive. Le linee si interrompono durante le assenze
 prolungate di letture. Lo storico inizia dai dati raccolti dall’app e recupera
 le ultime misure delle versioni precedenti, se presenti, senza duplicarle.
 
+Nei grafici delle 24 ore di temperatura e umidità, uno sfondo arancione chiaro segna
+quando il termoventilatore era acceso, automaticamente o a mano: compare sul termometro
+che guidava la regola in quell’accensione. L’intestazione della temperatura riassume
+minuti, numero di accensioni e, se la presa misura i consumi, i kWh; i kWh mancano se
+un’accensione è ancora in corso o è cominciata prima delle 24 ore. Un’accensione rimasta
+aperta nello storico si ferma alla durata massima più 5 minuti, quando la scena di
+sicurezza del DIRIGERA ha già spento la presa.
+
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
 è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver
 registrato durante le assenze. Aprire il dettaglio, cambiare periodo e rinominare
@@ -404,7 +412,7 @@ condivisione PWSweather (con il termometro proposto nel menu), sezione delle Imp
 aperta dal dettaglio di un termometro, collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
 segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore
-(tabella di decisione, sessioni nello storico) e automazione (scene prima di accendere,
+(tabella di decisione, sessioni nello storico, fasce e riepilogo delle accensioni nei grafici) e automazione (scene prima di accendere,
 comandi falliti, ripresa dopo un riavvio, interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi, e per il DIRIGERA, la presenza e la regola anche le preferenze, sono
