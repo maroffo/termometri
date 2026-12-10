@@ -37,6 +37,7 @@ struct ThermometerCoreTests {
             try sessionReads()
             try heaterSessions()
             try heaterSessionsOverlapping()
+            try heaterSessionSettling()
             try heaterActivity()
             try heaterActivityEdges()
             try historyGaps()
@@ -44,7 +45,7 @@ struct ThermometerCoreTests {
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("31 test superati.")
+            print("32 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -427,6 +428,52 @@ struct ThermometerCoreTests {
             let minute = kathmandu.component(.minute, from: date)
             try expect(minute % 5 == 0 && minute % 15 != 0 && kathmandu.component(.second, from: date) == 0,
                        "Letture ogni cinque minuti locali, fuori dai quarti, anche con fusi spostati di 45 minuti")
+        }
+    }
+
+    /// A later meter reading becomes a closed session's end counter only if it grew, and never below the start.
+    static func heaterSessionSettling() throws {
+        try withStore { store, _ in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            let end = start.addingTimeInterval(15 * 60)
+            let metered = HeaterSessionRecord.Conditions(energy: 12.5, indoor: nil, outdoor: nil)
+            let unknown = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            /// Settles `energy` on `outlet`'s session: whether the row changed, and its end counter afterwards.
+            func settle(_ outlet: String, _ energy: Double) throws -> (changed: Bool, end: Double?) {
+                let changed = try store.settleHeaterSessionEnergy(outletID: outlet, startedAt: start, energy: energy)
+                return (changed, try store.heaterSessions(since: start).first { $0.outletID == outlet }?.end?.energy)
+            }
+            try store.openHeaterSession(outletID: "plug_1", sensorID: UUID(), origin: .automatic, at: start, conditions: metered)
+            let open = try settle("plug_1", 12.7)
+            let stillOpen = try store.heaterSessions(since: start)[0]
+            try expect(!open.changed && stillOpen.end == nil && stillOpen.endedAt == nil,
+                       "Una sessione aperta non prende una lettura finale")
+            try store.closeHeaterSession(outletID: "plug_1", startedAt: start, at: end, reason: .quit,
+                                         conditions: .init(energy: nil, indoor: 19, outdoor: 6))
+            let missing = try settle("plug_1", 12.7)
+            try expect(missing.changed && missing.end == 12.7, "La lettura mancante arriva più tardi")
+            let grown = try settle("plug_1", 12.72)
+            try expect(grown.changed && grown.end == 12.72, "Un contatore salito la sostituisce")
+            let same = try settle("plug_1", 12.72)
+            let lower = try settle("plug_1", 12.6)
+            try expect(!same.changed && !lower.changed && lower.end == 12.72, "Uguale o più basso: nessun cambiamento")
+            let closed = try store.heaterSessions(since: start)[0]
+            try expect(closed.end?.indoor == 19 && closed.end?.outdoor == 6 && closed.endedAt == end && closed.endReason == .quit,
+                       "Il resto della chiusura resta com'era")
+
+            // Below the start (meter reset), without a start counter, or a session never opened: nothing.
+            try store.openHeaterSession(outletID: "plug_2", sensorID: UUID(), origin: .manual, at: start, conditions: metered)
+            try store.closeHeaterSession(outletID: "plug_2", startedAt: start, at: end, reason: .sleep, conditions: unknown)
+            let reset = try settle("plug_2", 3.0)
+            try expect(!reset.changed && reset.end == nil, "Un contatore sotto l'inizio non vale")
+            let idle = try settle("plug_2", 12.5)
+            try expect(idle.changed && idle.end == 12.5, "Uguale all'inizio: zero consumo, valido")
+            try store.openHeaterSession(outletID: "plug_3", sensorID: UUID(), origin: .manual, at: start, conditions: unknown)
+            try store.closeHeaterSession(outletID: "plug_3", startedAt: start, at: end, reason: .manual, conditions: unknown)
+            let unmetered = try settle("plug_3", 13)
+            try expect(!unmetered.changed && unmetered.end == nil, "Senza contatore all'inizio non serve la fine")
+            let absent = try settle("plug_9", 13)
+            try expect(!absent.changed && absent.end == nil, "Nessuna sessione, nessun cambiamento")
         }
     }
 

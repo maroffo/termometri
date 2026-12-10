@@ -100,9 +100,9 @@ quando il termoventilatore era acceso, automaticamente o a mano: compare sul ter
 che guidava la regola in quell’accensione. L’intestazione della temperatura riassume
 minuti, numero di accensioni e, se la presa misura i consumi, i kWh. I kWh mancano se
 un’accensione è ancora in corso, è cominciata prima delle ultime 24 ore, non ha la
-lettura del contatore all’inizio o alla fine (per esempio dopo uno stop del Mac,
-l’uscita da Termometri o un cambio di presa durante l’accensione), o se il contatore è
-tornato indietro. Sul termometro che guida la regola, senza accensioni l’intestazione dice
+lettura del contatore all’inizio o alla fine (per esempio dopo un cambio di presa durante
+l’accensione, o dopo uno stop del Mac o l’uscita da Termometri finché la lettura non
+arriva al risveglio o alla riapertura), o se il contatore è tornato indietro. Sul termometro che guida la regola, senza accensioni l’intestazione dice
 “Nessuna accensione con questo termometro nelle ultime 24 ore”: se la regola è stata
 spostata da poco, le accensioni precedenti restano sul termometro di prima. Nei grafici,
 un’accensione finisce al più tardi al primo spegnimento delle scene di sicurezza del
@@ -364,9 +364,14 @@ Mentre la regola è attiva, ogni accensione, della regola o a mano, viene regist
 nello storico: inizio e fine, motivo dello spegnimento, contatore dei consumi della
 presa e temperature della stanza e del sensore esterno all’inizio e alla fine. Per le
 accensioni della regola il contatore all’inizio è letto prima di accendere, per quelle a
-mano alla lettura che le conferma; quello alla fine manca quando lo spegnimento avviene
-allo stop o all’uscita, che non aspettano un’altra risposta dell’hub, o quando
-l’accensione viene chiusa senza comandare la presa. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
+mano alla lettura che le conferma. La presa manda all’hub l’ultimo pezzo del contatore
+in ritardo: dopo ogni spegnimento Termometri rilegge il contatore ogni minuto per 10
+minuti, finché la presa resta spenta, e tiene il valore più alto come lettura finale. Lo
+stop e l’uscita non aspettano un’altra risposta dell’hub: la lettura finale arriva al
+risveglio o alla riapertura, se la presa è spenta ed è passato meno di un giorno (se nel
+frattempo la stufa è stata accesa e spenta a mano, quel consumo finisce nell’accensione
+chiusa). La lettura finale manca quando l’accensione viene chiusa senza comandare la
+presa, o quando la presa torna accesa prima della rilettura. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
 minuto dopo quella reale. Lo storico servirà a regolare soglie e durata. Termometri
 decide solo mentre è aperto e il Mac è sveglio.
 

@@ -182,6 +182,44 @@ public enum HeaterOffReason: String, Codable, Sendable {
     case hubForgotten
 }
 
+/// A session the app closed whose end counter may still grow. The outlet reports its counter to the hub with a delay,
+/// so a reading taken at the switch-off misses the last part of the consumption, and the close before sleep or quit
+/// takes none. The meter is read again while the outlet stays off: every minute for `settle` after the close, or once,
+/// at the first step after a sleep or a restart, if that comes later but within `expiry`.
+public struct HeaterMeterFollowUp: Codable, Equatable, Sendable {
+    public enum Step: Equatable, Sendable {
+        /// The outlet's state is unknown: nothing to read yet.
+        case wait
+        /// Read the meter; with `last`, the follow-up ends once a reading arrives.
+        case read(last: Bool)
+        /// The counter would include other consumption, or another outlet is followed: the follow-up ends unread.
+        case drop
+    }
+
+    public static let settle: TimeInterval = 10 * 60
+    /// Beyond this the heater may have been switched on by hand while the app could not see it.
+    public static let expiry: TimeInterval = 24 * 60 * 60
+
+    public let outletID: String
+    public let startedAt: Date
+    public let closedAt: Date
+
+    public init(outletID: String, startedAt: Date, closedAt: Date) {
+        self.outletID = outletID
+        self.startedAt = startedAt
+        self.closedAt = closedAt
+    }
+
+    /// `outlet` is the outlet the rule follows now, `outletIsOn` its state as just read (nil when unknown), `isOpen`
+    /// whether an on-period runs on it. A clock moved back before the close counts as past `settle`: one last reading.
+    public func step(at date: Date, outlet: String?, outletIsOn: Bool?, isOpen: Bool) -> Step {
+        let elapsed = date.timeIntervalSince(closedAt)
+        guard outlet == outletID, !isOpen, outletIsOn != true, elapsed < Self.expiry else { return .drop }
+        guard outletIsOn == false else { return .wait }
+        return .read(last: elapsed >= Self.settle || elapsed < 0)
+    }
+}
+
 public enum HeaterCommand: Equatable, Sendable {
     case turnOn
     case turnOff(HeaterOffReason)
