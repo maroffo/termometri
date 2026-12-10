@@ -630,7 +630,8 @@ struct ThermometerCoreTests {
     static func heaterActivityEdges() throws {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let day = DateInterval(start: t0, duration: 86_400)
-        // Closed sessions only: a non-optional end lets older compilers read `600 + 66 * 60` as a TimeInterval.
+        // Closed sessions only. Sums are written with a decimal (600.0 + …): the older Swift on the CI reads plain integer sums
+        // inside these tuple literals as Int.
         typealias Session = (start: TimeInterval, end: TimeInterval, energy: (Double?, Double?), outlet: String)
         func activity(_ sessions: [Session], window: DateInterval = day, now: Date? = nil) throws -> HeaterActivity {
             var result: HeaterActivity?
@@ -653,15 +654,15 @@ struct ThermometerCoreTests {
         var result = try activity([(-600, 300, (1.0, 1.2), "plug_1")])
         try expect(result.energy == nil && result.summary(locale: italian) == "Termoventilatore acceso per 5 min in 1 accensione",
                    "Cominciata prima della finestra: niente kWh, \(result.summary(locale: italian) ?? "-")")
-        result = try activity([(600, 600 + 66 * 60, (5.0, 0.1), "plug_1")])
+        result = try activity([(600, 600.0 + 66 * 60, (5.0, 0.1), "plug_1")])
         try expect(result.count == 1 && result.energy == nil, "Contatore tornato indietro: niente kWh")
-        result = try activity([(600, 600 + 60 * 60, (0.3, 0.3), "plug_1")])
+        result = try activity([(600, 600.0 + 60 * 60, (0.3, 0.3), "plug_1")])
         try expect(result.summary(locale: italian) == "Termoventilatore acceso per 1 h in 1 accensione · 0,00 kWh",
                    "Un’ora esatta, contatore fermo: \(result.summary(locale: italian) ?? "-")")
-        result = try activity([(600, 600 + 65 * 60 + 40, (1.0, 1.4), "plug_1")])
+        result = try activity([(600, 600.0 + 65 * 60 + 40, (1.0, 1.4), "plug_1")])
         try expect(result.summary(locale: italian) == "Termoventilatore acceso per 1 h 6 min in 1 accensione · 0,40 kWh",
                    "Minuti arrotondati, due decimali: \(result.summary(locale: italian) ?? "-")")
-        result = try activity([(600, 600 + 59 * 60 + 20, (nil, nil), "plug_1")])
+        result = try activity([(600, 600.0 + 59 * 60 + 20, (nil, nil), "plug_1")])
         try expect(result.summary(locale: italian) == "Termoventilatore acceso per 59 min in 1 accensione",
                    "Sotto l’ora: \(result.summary(locale: italian) ?? "-")")
         result = try activity([(5000, 5000, (1.0, 1.0), "plug_1")])
