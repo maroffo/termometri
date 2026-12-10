@@ -677,10 +677,49 @@ struct ThermometerCoreTests {
         try expect(abs((result.energy ?? 0) - 0.25) < 0.000_001, "Finita esattamente alla fine della finestra: i kWh contano")
         result = try activity([(0, 600, (1.0, 1.1), "plug_1")])
         try expect(abs((result.energy ?? 0) - 0.1) < 0.000_001, "Cominciata esattamente all’inizio della finestra: i kWh contano")
+        result = try activity([(0, 600, (nil, 1.2), "plug_1")])
+        try expect(result.energy == nil, "Senza lettura all’inizio: niente kWh, non l’intero contatore")
+        result = try activity([(0, 600, (0, nil), "plug_1")])
+        try expect(result.energy == nil, "Senza lettura alla fine: niente kWh")
+        result = try activity([(0, 3600, (nil, nil), "plug_1"), (600, 1200, (nil, nil), "plug_2")])
+        try expect(result.periods == [DateInterval(start: t0, duration: 3600)] && result.duration == 3600 && result.count == 2,
+                   "Un’accensione dentro un’altra: una fascia, la più lunga: \(result.periods)")
+        result = try activity([(0, 600, (nil, nil), "plug_1"), (600, 1200, (nil, nil), "plug_2")])
+        try expect(result.periods == [DateInterval(start: t0, duration: 1200)], "Due accensioni che si toccano: una fascia")
         result = try activity([(1000, 2800, (1.0, 1.2), "plug_1"), (1600, 3400, (2.0, 2.3), "plug_2")])
         try expect(result.periods == [DateInterval(start: t0.addingTimeInterval(1000), end: t0.addingTimeInterval(3400))]
                    && result.count == 2 && result.duration == 40 * 60 && abs((result.energy ?? 0) - 0.5) < 0.000_001,
                    "Due prese sovrapposte: una fascia, minuti una volta, kWh di entrambe: \(result.periods)")
+
+        // Sessions in any order: the bands come out sorted.
+        try withStore { store, _ in
+            let sensor = UUID()
+            let none = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            for (outlet, start) in [("plug_1", 600.0), ("plug_2", 4000.0)] {
+                let begin = t0.addingTimeInterval(start)
+                try store.openHeaterSession(outletID: outlet, sensorID: sensor, origin: .automatic, at: begin, conditions: none)
+                try store.closeHeaterSession(outletID: outlet, startedAt: begin, at: begin.addingTimeInterval(600),
+                                             reason: .temperatureReached, conditions: none)
+            }
+            let reversed = HeaterActivity(sessions: Array(try store.heaterSessions(for: sensor, overlapping: day).reversed()),
+                                          window: day, now: day.end, openLimit: 3900)
+            try expect(reversed.periods.map { $0.start.timeIntervalSince(t0) } == [600, 4000], "Fasce in ordine: \(reversed.periods)")
+        }
+
+        // The open-session cap is the rule's scene B delay: 65 minutes by default, 95 with a 90-minute maximum.
+        try withStore { store, _ in
+            let sensor = UUID()
+            try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .manual, at: t0,
+                                        conditions: .init(energy: nil, indoor: nil, outdoor: nil))
+            var rule = HeaterRuleConfiguration()
+            var forgotten = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: day), window: day,
+                                           now: day.end, rule: rule)
+            try expect(forgotten.duration == 65 * 60, "Aperta per errore: fino alla scena B, \(forgotten.duration)")
+            rule.maxOnDuration = 90 * 60
+            forgotten = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: day), window: day,
+                                       now: day.end, rule: rule)
+            try expect(forgotten.duration == 95 * 60, "Con la durata massima attuale: \(forgotten.duration)")
+        }
 
         // The headline: the summary when there is one; with no session, a line only for the thermometer leading the rule.
         let none = try activity([])

@@ -146,6 +146,10 @@ private struct SensorDetailView: View {
         .onReceive(monitor.heater.$sessionsRevision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
+        // So is the headline, when the rule moves to or away from this thermometer.
+        .onReceive(monitor.heater.$configuration.map { $0.isEnabled ? $0.sensorID : nil }.removeDuplicates().dropFirst()) { _ in
+            if period == .day { reloadHistory() }
+        }
     }
 
     private func header(_ sensor: SensorSnapshot) -> some View {
@@ -397,8 +401,10 @@ private struct HistoryChart: View {
             // The legend: the summary on the temperature chart, the bands' meaning on the others that show them.
             if let legend = heaterSummary ?? (heaterPeriods.isEmpty ? nil : "Termoventilatore acceso") {
                 HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(Self.heaterTint).frame(width: 14, height: 10)
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.orange.opacity(0.4), lineWidth: 0.5))
+                    if !heaterPeriods.isEmpty {
+                        RoundedRectangle(cornerRadius: 2).fill(Self.heaterTint).frame(width: 14, height: 10)
+                            .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.orange.opacity(0.4), lineWidth: 0.5))
+                    }
                     Text(legend)
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -411,8 +417,7 @@ private struct HistoryChart: View {
                 .font(.caption)
             }
             Chart {
-                // By position: two sessions on two outlets can cover the same minutes.
-                ForEach(Array(heaterPeriods.enumerated()), id: \.offset) { _, period in
+                ForEach(heaterPeriods, id: \.start) { period in
                     RectangleMark(xStart: .value("Acceso dalle", period.start), xEnd: .value("Acceso fino alle", period.end))
                         .foregroundStyle(Self.heaterTint)
                 }

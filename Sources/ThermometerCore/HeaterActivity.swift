@@ -13,9 +13,14 @@ public struct HeaterActivity: Equatable, Sendable {
     /// back, and wholly inside the window: a session cut by the window cannot have its consumption cut without inventing it.
     public let energy: Double?
 
-    /// An open session is drawn until `now`, but at most `openLimit` after it began: with the current maximum duration,
-    /// that is when the safety scene on the hub switches the outlet off, so a session left open by mistake does not
-    /// colour the whole window.
+    /// An open session is drawn until `now`, but at most the rule's scene B delay after it began: unless the maximum
+    /// duration changed since, the safety scene on the hub has switched the outlet off by then, so a session left open by
+    /// mistake does not colour the whole window.
+    public init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, rule: HeaterRuleConfiguration) {
+        self.init(sessions: sessions, window: window, now: now, openLimit: rule.safetyOffAfter)
+    }
+
+    /// The same with the cap given directly, `openLimit` after each open session began.
     public init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, openLimit: TimeInterval) {
         var cut: [DateInterval] = []
         var total = 0.0

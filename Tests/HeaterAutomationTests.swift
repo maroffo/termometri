@@ -240,7 +240,8 @@ struct HeaterAutomationTests {
             try await settledSwitchOn()
             try await leadingSensorMenu()
             try await sessionsSignal()
-            print("34 test automazione superati, nessun hub e nessun Bluetooth.")
+            try await meterOfTheChosenOutlet()
+            print("35 test automazione superati, nessun hub e nessun Bluetooth.")
         } catch {
             print("Test automazione non superato: \(error)")
             exit(1)
@@ -596,6 +597,48 @@ struct HeaterAutomationTests {
         await automation.tick()
         try check(seen.sessions.count == 2 && seen.sessions[1].first?.endedAt == rig.now,
                   "another one, after the close is written: \(seen.sessions)")
+
+        // The other writes: a switch-on by hand, the close before quitting, the close when the hub is forgotten.
+        rig.advance(11 * 60)
+        rig.temperature = 21
+        rig.hub.outletIsOn = true
+        for _ in 0..<2 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        try check(seen.sessions.count == 3 && seen.sessions[2].last?.origin == .manual && seen.sessions[2].last?.endedAt == nil,
+                  "after a manual switch-on is written: \(seen.sessions.last ?? [])")
+        automation.forgetHub()
+        try check(seen.sessions.count == 4 && seen.sessions[3].last?.endReason == .hubForgotten,
+                  "after the close for a forgotten hub: \(seen.sessions.last ?? [])")
+
+        let (rig2, automation2) = try await switchedOnRig()
+        defer { rig2.cleanUp() }
+        let seen2 = Seen()
+        let watch2 = automation2.$sessionsRevision.dropFirst().sink { _ in seen2.sessions.append(rig2.recorded) }
+        defer { watch2.cancel() }
+        rig2.advance(30)
+        automation2.switchOffBeforeStopping(.quit, limit: 2)
+        try check(seen2.sessions.count == 1 && seen2.sessions[0].first?.endReason == .quit,
+                  "after the close before quitting: \(seen2.sessions)")
+    }
+
+    /// The meter is the chosen outlet's: a session closed on the outlet chosen before gets no end counter, never the new
+    /// outlet's, which would make up its consumption.
+    @MainActor
+    static func meterOfTheChosenOutlet() async throws {
+        let (rig, automation) = try await switchedOnRig()
+        defer { rig.cleanUp() }
+        try check(rig.recorded.first?.start.energy == 12.5, "the start counter of the chosen outlet: \(rig.recorded)")
+        rig.hub.meter = 340
+        rig.outletID = "plug_2"
+        for _ in 0..<3 {
+            rig.advance(60)
+            await automation.tick()
+        }
+        let session = rig.recorded.first
+        try check(session?.endedAt != nil && session?.end?.energy == nil,
+                  "closed on the old outlet without the new outlet's counter: \(rig.recorded)")
     }
 
     @MainActor

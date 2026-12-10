@@ -144,7 +144,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     func heaterActivity(for id: UUID, window: DateInterval, now: Date) throws -> HeaterActivity {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
         return HeaterActivity(sessions: try historyStore.heaterSessions(for: id, overlapping: window), window: window,
-                              now: now, openLimit: heater.configuration.safetyOffAfter)
+                              now: now, rule: heater.configuration)
     }
 
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {
