@@ -14,6 +14,10 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Termometri usa il Bluetooth per leggere temperatura e umidità dai tuoi sensori Xiaomi nelle vicinanze e, se lo scegli, per capire dal segnale del tuo iPhone o Apple Watch se sei vicino al Mac.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Termometri usa la posizione del Mac solo quando premi Usa la posizione del Mac, per chiedere ad Apple Meteo il tempo di quel luogo. La posizione viene arrotondata a circa un chilometro.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Termometri usa la posizione del Mac solo quando premi Usa la posizione del Mac, per chiedere ad Apple Meteo il tempo di quel luogo. La posizione viene arrotondata a circa un chilometro.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Termometri si collega all’hub IKEA DIRIGERA nella rete di casa per leggere lo stato della presa del termoventilatore.</string>
 </dict>

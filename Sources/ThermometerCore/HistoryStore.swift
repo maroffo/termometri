@@ -180,6 +180,21 @@ public final class HistoryStore {
                     PRIMARY KEY (outlet_id, started_at)
                 ) WITHOUT ROWID
                 """)
+            // One row per hour of Apple Weather, the latest answer for it. A row whose fetched_at comes before the end
+            // of its hour (hour + 3600) was at least partly a forecast; one written later is a value after the fact.
+            try execute("""
+                CREATE TABLE IF NOT EXISTS weather_hours (
+                    hour REAL NOT NULL PRIMARY KEY,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    temperature REAL NOT NULL,
+                    humidity REAL NOT NULL,
+                    cloud_cover REAL,
+                    wind_speed REAL,
+                    precipitation REAL,
+                    fetched_at REAL NOT NULL
+                ) WITHOUT ROWID
+                """)
         } catch {
             sqlite3_close(database)
             database = nil
@@ -289,6 +304,58 @@ public final class HistoryStore {
         }
     }
 
+    /// Each hour received replaces what was stored for it, all of them or none.
+    public func saveWeatherHours(_ hours: [WeatherHour], location: WeatherKitLocation, fetchedAt: Date) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            let statement = try prepare("""
+                INSERT OR REPLACE INTO weather_hours
+                    (hour, latitude, longitude, temperature, humidity, cloud_cover, wind_speed, precipitation, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+            defer { sqlite3_finalize(statement) }
+            for hour in hours {
+                try check(sqlite3_reset(statement))
+                try check(sqlite3_bind_double(statement, 1, hour.start.timeIntervalSince1970))
+                try check(sqlite3_bind_double(statement, 2, location.latitude))
+                try check(sqlite3_bind_double(statement, 3, location.longitude))
+                try check(sqlite3_bind_double(statement, 4, hour.temperature))
+                try check(sqlite3_bind_double(statement, 5, hour.humidity))
+                try bind([hour.cloudCover, hour.windSpeed, hour.precipitation], to: statement, from: 6)
+                try check(sqlite3_bind_double(statement, 9, fetchedAt.timeIntervalSince1970))
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// The hours of Apple Weather that start inside the interval, its ends included, oldest first.
+    public func weatherHours(startingIn interval: DateInterval) throws -> [WeatherHour] {
+        let statement = try prepare("""
+            SELECT hour, temperature, humidity, cloud_cover, wind_speed, precipitation
+            FROM weather_hours
+            WHERE hour >= ? AND hour <= ?
+            ORDER BY hour
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, interval.start.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, interval.end.timeIntervalSince1970))
+        var hours: [WeatherHour] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return hours }
+            guard result == SQLITE_ROW else { throw storeError() }
+            hours.append(WeatherHour(start: Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)),
+                                     temperature: sqlite3_column_double(statement, 1),
+                                     humidity: sqlite3_column_double(statement, 2),
+                                     cloudCover: optionalDouble(statement, 3), windSpeed: optionalDouble(statement, 4),
+                                     precipitation: optionalDouble(statement, 5)))
+        }
+    }
+
     public func dailyTemperatures(for sensorID: UUID, days: Int, now: Date = Date(),
                                   calendar: Calendar = .current) throws -> [DailyTemperature] {
         guard days > 0 else { return [] }
@@ -390,7 +457,12 @@ public final class HistoryStore {
     }
 
     private func bind(_ conditions: HeaterSessionRecord.Conditions, to statement: OpaquePointer, from index: Int32) throws {
-        for (offset, value) in [conditions.energy, conditions.indoor, conditions.outdoor].enumerated() {
+        try bind([conditions.energy, conditions.indoor, conditions.outdoor], to: statement, from: index)
+    }
+
+    /// Binds the values to consecutive parameters, a missing one as NULL.
+    private func bind(_ values: [Double?], to statement: OpaquePointer, from index: Int32) throws {
+        for (offset, value) in values.enumerated() {
             let position = index + Int32(offset)
             if let value {
                 try check(sqlite3_bind_double(statement, position, value))

@@ -1,5 +1,5 @@
 // ABOUTME: A thermometer's window: name, indoor or outdoor placement, current reading and the history charts
-// ABOUTME: Says whether the thermometer is shared online or leads the heater rule, and opens that settings section
+// ABOUTME: Says whether the thermometer is shared online or leads the heater rule; outdoor ones also show Apple Weather
 import AppKit
 import Charts
 import Combine
@@ -25,7 +25,8 @@ final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
         window.minSize = NSSize(width: 660, height: 650)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(
-            rootView: SensorDetailView(monitor: monitor, sensorID: sensorID, openSettings: openSettings))
+            rootView: SensorDetailView(monitor: monitor, weather: monitor.weather, sensorID: sensorID,
+                                       openSettings: openSettings))
         window.delegate = self
         windows[sensorID] = window
         window.center()
@@ -47,6 +48,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
 private struct SensorDetailView: View {
     @ObservedObject var monitor: ThermometerMonitor
+    @ObservedObject var weather: AppleWeather
     let sensorID: UUID
     let openSettings: (SettingsSection) -> Void
     @ViewState private var draftName = ""
@@ -56,10 +58,20 @@ private struct SensorDetailView: View {
     @ViewState private var extremes: TemperatureExtremes?
     /// The heater's periods on in the 24-hour view, for the thermometer that led them.
     @ViewState private var heaterActivity: HeaterActivity?
+    /// Apple Weather's hours of the 24-hour view and its forecast, for an outdoor thermometer.
+    @ViewState private var weatherHours: [WeatherHour] = []
     @ViewState private var chartEnd = Date()
     @ViewState private var historyError: String?
 
     private var sensor: SensorSnapshot? { monitor.sensors.first { $0.id == sensorID } }
+    /// What the charts draw of Apple Weather, from WeatherKit.layers. The period and placement are checked here as well as
+    /// at reload: the hours are reloaded only after the view has drawn once with a new period or placement.
+    private var weatherLayers: WeatherLayers {
+        WeatherKit.layers(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor,
+                          isEnabled: weather.configuration.isEnabled, hours: weatherHours)
+    }
+    private var showsWeather: Bool { weatherLayers.line }
+    private var showsForecast: Bool { weatherLayers.forecast }
 
     var body: some View {
         ScrollView {
@@ -121,8 +133,13 @@ private struct SensorDetailView: View {
                                 HistoryChart(points: points, period: period, metric: metric, end: chartEnd,
                                              extremes: metric == .temperature ? extremes : nil,
                                              heaterPeriods: metric == .battery ? [] : heaterActivity?.periods ?? [],
-                                             heaterSummary: metric == .temperature ? heaterHeadline : nil)
+                                             heaterSummary: metric == .temperature ? heaterHeadline : nil,
+                                             forecast: showsForecast,
+                                             weather: showsWeather && metric != .battery ? WeatherKit.line(weatherHours) : [])
                             }
+                        }
+                        if showsWeather {
+                            WeatherAttribution()
                         }
                         if let first = points.first, let last = points.last {
                             Text("Dati dal \(first.timestamp.formatted(date: .abbreviated, time: .shortened)) al \(last.timestamp.formatted(date: .abbreviated, time: .shortened)).")
@@ -142,6 +159,11 @@ private struct SensorDetailView: View {
         }
         .onChange(of: period) { _ in reloadHistory() }
         .onChange(of: sensor?.measurement?.timestamp) { _ in reloadHistory() }
+        .onChange(of: sensor?.placement) { _ in reloadHistory() }
+        // New hours of Apple Weather in the history; turning the weather on or off redraws through the observed object.
+        .onReceive(weather.$revision.dropFirst()) { _ in
+            if period == .day { reloadHistory() }
+        }
         // A session written to the history moves the bands even with no new reading.
         .onReceive(monitor.heater.$sessionsRevision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
@@ -207,6 +229,9 @@ private struct SensorDetailView: View {
             ? try? monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
                                                                              end: chartEnd), now: chartEnd)
             : nil
+        // Loaded whether or not the weather is on, so turning it on shows them at once; drawn only when it is.
+        weatherHours = WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor)
+            .flatMap { try? monitor.weatherHours(startingIn: $0) } ?? []
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
             dailyTemperatures = period == .year
@@ -373,6 +398,14 @@ private enum ChartMetric: String, CaseIterable, Identifiable {
         case .battery: return point.batteryVoltage
         }
     }
+    /// Apple Weather has no battery.
+    func value(_ hour: WeatherHour) -> Double? {
+        switch self {
+        case .temperature: return hour.temperature
+        case .humidity: return hour.humidity
+        case .battery: return nil
+        }
+    }
 }
 
 private struct HistoryChart: View {
@@ -383,6 +416,11 @@ private struct HistoryChart: View {
     var extremes: TemperatureExtremes?
     var heaterPeriods: [DateInterval] = []
     var heaterSummary: String?
+    /// The axis runs 12 hours past now, the same on every chart of the view so they stay aligned.
+    var forecast = false
+    var weather: [WeatherLinePoint] = []
+
+    private var domain: ClosedRange<Date> { WeatherKit.chartDomain(period: period, end: end, forecast: forecast) }
 
     /// Light enough that the lines and points stay readable on top of it.
     static let heaterTint = Color.orange.opacity(0.14)
@@ -409,6 +447,15 @@ private struct HistoryChart: View {
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }
+            if !weather.isEmpty {
+                HStack(spacing: 6) {
+                    LineSwatch(color: metric.color, dashed: false)
+                    Text("Termometro")
+                    LineSwatch(color: .gray, dashed: true).padding(.leading, 6)
+                    Text(forecast ? "\(WeatherKit.trademark) · dopo la riga verticale è una previsione" : WeatherKit.trademark)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
             if let extremes {
                 HStack(spacing: 12) {
                     Label("Min \(describe(extremes.minimum))", systemImage: "arrow.down").foregroundStyle(.blue)
@@ -421,11 +468,28 @@ private struct HistoryChart: View {
                     RectangleMark(xStart: .value("Acceso dalle", period.start), xEnd: .value("Acceso fino alle", period.end))
                         .foregroundStyle(Self.heaterTint)
                 }
+                ForEach(weather) { point in
+                    if let value = metric.value(point.hour) {
+                        LineMark(
+                            x: .value("Data", point.hour.start),
+                            y: .value(metric.title, value),
+                            series: .value("Intervallo", "meteo \(point.segment)")
+                        )
+                        .foregroundStyle(Color.gray)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    }
+                }
+                // Only where the legend explains it: the battery chart keeps the axis but not the rule.
+                if forecast, !weather.isEmpty {
+                    RuleMark(x: .value("Adesso", end))
+                        .foregroundStyle(Color.secondary.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                }
                 ForEach(points) { point in
                     LineMark(
                         x: .value("Data", point.timestamp),
                         y: .value(metric.title, metric.value(point)),
-                        series: .value("Intervallo", point.segment)
+                        series: .value("Intervallo", "misura \(point.segment)")
                     )
                     .foregroundStyle(metric.color)
                     PointMark(x: .value("Data", point.timestamp), y: .value(metric.title, metric.value(point)))
@@ -444,7 +508,7 @@ private struct HistoryChart: View {
                         }
                 }
             }
-            .chartXScale(domain: period.startDate(relativeTo: end)...end)
+            .chartXScale(domain: domain)
             .chartYScale(domain: yDomain)
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 5)) { _ in
@@ -460,8 +524,8 @@ private struct HistoryChart: View {
 
     // Near the edges, labels turn inward so they do not cover the axis values.
     private func labelPosition(at date: Date, above: Bool) -> AnnotationPosition {
-        let start = period.startDate(relativeTo: end)
-        let fraction = date.timeIntervalSince(start) / max(end.timeIntervalSince(start), 1)
+        let fraction = date.timeIntervalSince(domain.lowerBound)
+            / max(domain.upperBound.timeIntervalSince(domain.lowerBound), 1)
         if fraction > 0.9 { return above ? .topLeading : .bottomLeading }
         if fraction < 0.1 { return above ? .topTrailing : .bottomTrailing }
         return above ? .top : .bottom
@@ -477,7 +541,8 @@ private struct HistoryChart: View {
 
     private var yDomain: ClosedRange<Double> {
         // The marked extremes are single readings and can sit outside the hourly averages.
-        let values = points.map(metric.value) + [extremes?.minimum.temperature, extremes?.maximum.temperature].compactMap { $0 }
+        let values = points.map(metric.value) + weather.compactMap { metric.value($0.hour) }
+            + [extremes?.minimum.temperature, extremes?.maximum.temperature].compactMap { $0 }
         let minimum = values.min() ?? 0
         let maximum = values.max() ?? 1
         let minimumPadding: Double = metric == .battery ? 0.02 : (metric == .humidity ? 2 : 0.5)
@@ -494,5 +559,20 @@ private struct HistoryChart: View {
         case .month: return .dateTime.day().month(.abbreviated)
         case .year: return .dateTime.month(.abbreviated)
         }
+    }
+}
+
+/// A short sample of a chart line for the legend: solid for the thermometer, dashed for Apple Weather.
+private struct LineSwatch: View {
+    let color: Color
+    let dashed: Bool
+
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 0, y: 5))
+            path.addLine(to: CGPoint(x: 16, y: 5))
+        }
+        .stroke(color, style: StrokeStyle(lineWidth: 2, dash: dashed ? [4, 3] : []))
+        .frame(width: 16, height: 10)
     }
 }
