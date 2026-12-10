@@ -10,17 +10,13 @@ struct HeaterRuleView: View {
 
     private var configuration: HeaterRuleConfiguration { heater.configuration }
     private var hasOutlet: Bool { connection.configuration.outletID != nil }
-    /// The indoor thermometers, and the leading one even if it was set as outdoor since, so the menu shows the choice.
-    private var choices: [SensorSnapshot] {
-        sensors.filter { $0.placement != .outdoor || $0.id == heater.leadingSensorID }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("Termometro che comanda il termoventilatore",
                    selection: Binding(get: { heater.leadingSensorID }, set: { heater.setLeadingSensor($0) })) {
                 Text("Nessuno, regola spenta").tag(UUID?.none)
-                ForEach(choices, id: \.id) { sensor in
+                ForEach(heater.menuChoices(among: sensors, hasOutlet: hasOutlet), id: \.id) { sensor in
                     Text(sensor.displayName).tag(Optional(sensor.id))
                 }
             }

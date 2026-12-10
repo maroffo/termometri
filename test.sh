@@ -17,6 +17,11 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
   Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift \
   Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift Sources/Termometri/SettingsSection.swift \
+  Tests/SettingsTests.swift -o "$build_dir/SettingsTests"
+"$build_dir/SettingsTests"
 # The DIRIGERA tests reach internal pieces (transport, pin, session) through @testable,
 # so they link a separate debug build of ThermometerCore; the app keeps the optimized one.
 testable_dir="$build_dir/testable"

@@ -76,11 +76,19 @@ final class PWSSharing: ObservableObject {
         return true
     }
 
-    /// The thermometer the settings menu starts from: the one last shared while it is still outdoor, else the first outdoor one.
-    func proposedSensor(among sensors: [SensorSnapshot]) -> UUID? {
+    /// The thermometer the settings menu shows: the user's choice while it is outdoor, else the one last shared while it
+    /// is outdoor, else the first outdoor one.
+    func proposedSensor(among sensors: [SensorSnapshot], preferring choice: UUID? = nil) -> UUID? {
         let outdoor = sensors.filter { $0.placement == .outdoor }
-        if let chosen = configuration.sensorID, outdoor.contains(where: { $0.id == chosen }) { return chosen }
+        for candidate in [choice, configuration.sensorID] {
+            if let candidate, outdoor.contains(where: { $0.id == candidate }) { return candidate }
+        }
         return outdoor.first?.id
+    }
+
+    /// Whether the readings of this thermometer are being shared now.
+    func shares(_ sensorID: UUID) -> Bool {
+        configuration.isEnabled && configuration.sensorID == sensorID
     }
 
     func disable() {

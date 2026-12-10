@@ -192,6 +192,17 @@ struct PWSSharingTests {
             var moved = second
             moved.placement = .indoor
             try check(sharing.proposedSensor(among: [inside, first, moved]) == first.id, "Diventato interno: il primo esterno")
+            try check(sharing.proposedSensor(among: [inside, first]) == first.id, "Sparito dall’elenco: il primo esterno")
+            let third = outdoor()
+            try check(sharing.proposedSensor(among: [first, second, third], preferring: third.id) == third.id,
+                      "La scelta nel menu resta finché è esterna")
+            try check(sharing.proposedSensor(among: [first, moved, third], preferring: moved.id) == first.id,
+                      "Scelta diventata interna: si torna alla proposta")
+            try check(sharing.proposedSensor(among: [first, second], preferring: third.id) == second.id,
+                      "Scelta sparita: il termometro condiviso")
+            try check(!sharing.shares(second.id), "Condivisione disattivata: non condivide")
+            try check(sharing.saveAndEnable(sensor: second, stationID: "TEST", apiKey: ""), "Riattivazione")
+            try check(sharing.shares(second.id) && !sharing.shares(first.id), "Condivide solo il termometro scelto")
         }
     }
 

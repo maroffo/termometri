@@ -1,5 +1,5 @@
 // ABOUTME: DIRIGERA section of the settings: pairing, certificate fingerprint, address and the heater's outlet
-// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; switching is left to HeaterAutomation
+// ABOUTME: Shows the outlet as the hub reported it at the last refresh, or as the rule reads it each minute; switching is left to HeaterAutomation
 import SwiftUI
 import ThermometerCore
 

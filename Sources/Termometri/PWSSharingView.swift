@@ -11,13 +11,11 @@ struct PWSSharingView: View {
     @SharingViewState private var sensorID: UUID?
     @SharingViewState private var stationID = ""
     @SharingViewState private var apiKey = ""
+    /// The message of the last failed save, shown in orange while it is still the sharing's message.
+    @SharingViewState private var failure: String?
 
     private var outdoor: [SensorSnapshot] { sensors.filter { $0.placement == .outdoor } }
-    /// The menu's choice while it is still outdoor, otherwise the thermometer the sharing proposes.
-    private var selection: UUID? {
-        if let sensorID, outdoor.contains(where: { $0.id == sensorID }) { return sensorID }
-        return sharing.proposedSensor(among: sensors)
-    }
+    private var selection: UUID? { sharing.proposedSensor(among: sensors, preferring: sensorID) }
     private var chosen: SensorSnapshot? { outdoor.first { $0.id == selection } }
     private var shared: SensorSnapshot? {
         guard sharing.configuration.isEnabled else { return nil }
@@ -29,7 +27,7 @@ struct PWSSharingView: View {
             Text("Pubblica temperatura, umidità e ora della lettura di un termometro esterno su \(sharing.service.title) ogni 15 minuti. La posizione della stazione è visibile sul sito.")
                 .font(.callout).foregroundStyle(.secondary)
             if outdoor.isEmpty {
-                Text("Nessun termometro esterno: nella finestra del termometro imposta Posizione su Esterno.")
+                Text("Nessun termometro esterno: apri un termometro dal pannello e nel suo dettaglio imposta Posizione su Esterno.")
                     .font(.callout)
             } else {
                 Picker("Termometro", selection: Binding(get: { selection }, set: { sensorID = $0 })) {
@@ -52,8 +50,12 @@ struct PWSSharingView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Salva e abilita") {
-                        if let chosen, sharing.saveAndEnable(sensor: chosen, stationID: stationID, apiKey: apiKey) {
+                        guard let chosen else { return }
+                        if sharing.saveAndEnable(sensor: chosen, stationID: stationID, apiKey: apiKey) {
                             apiKey = ""
+                            failure = nil
+                        } else {
+                            failure = sharing.message
                         }
                     }
                     .disabled(chosen == nil || stationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -67,6 +69,7 @@ struct PWSSharingView: View {
             HStack {
                 if sharing.isSending { ProgressView().controlSize(.small) }
                 Text(sharing.message).font(.callout)
+                    .foregroundStyle(sharing.message == failure ? Color.orange : Color.primary)
             }
             if let last = sharing.configuration.lastSuccessAt {
                 Text("Ultimo invio riuscito: \(last.formatted(date: .abbreviated, time: .shortened))")

@@ -146,13 +146,21 @@ final class HeaterAutomation: ObservableObject {
     /// The thermometer that leads the rule, nil with the rule off.
     var leadingSensorID: UUID? { configuration.isEnabled ? configuration.sensorID : nil }
 
-    /// The settings menu: a thermometer moves the rule there and turns it on, none turns it off.
+    /// The settings menu: a thermometer moves the rule there and turns it on, none turns it off; the current choice again
+    /// changes nothing.
     func setLeadingSensor(_ sensorID: UUID?) {
+        guard sensorID != leadingSensorID else { return }
         if let sensorID {
             setRule(on: sensorID, true)
         } else if let leading = leadingSensorID {
             setRule(on: leading, false)
         }
+    }
+
+    /// The thermometers the settings menu offers: the indoor ones, and the leading one even if it was set as outdoor since.
+    /// With no outlet only the leading one, so the menu can turn the rule off but not move it.
+    func menuChoices(among sensors: [SensorSnapshot], hasOutlet: Bool) -> [SensorSnapshot] {
+        sensors.filter { $0.id == leadingSensorID || (hasOutlet && $0.placement != .outdoor) }
     }
 
     func setOnBelow(_ value: Double) {
@@ -229,7 +237,7 @@ final class HeaterAutomation: ObservableObject {
         guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
-                problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento."
+                problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento in Impostazioni › DIRIGERA."
             }
             return
         }

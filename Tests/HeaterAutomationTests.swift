@@ -530,14 +530,40 @@ struct HeaterAutomationTests {
         let other = UUID()
         automation.setLeadingSensor(other)
         try check(automation.leadingSensorID == other, "another thermometer moves it")
+        try check(rig.make().leadingSensorID == other, "the move is saved")
+        var writes = rig.defaults.writes
+        automation.setLeadingSensor(other)
+        try check(rig.defaults.writes == writes && automation.leadingSensorID == other,
+                  "picking the leading thermometer again saves nothing")
         automation.setOnBelow(16.5)
         automation.setLeadingSensor(nil)
         try check(automation.leadingSensorID == nil && !automation.configuration.isEnabled
                   && automation.configuration.sensorID == other && automation.configuration.onBelow == 16.5,
                   "none turns it off and keeps the thermometer and the thresholds")
         try check(rig.make().leadingSensorID == nil, "the choice is saved")
+        writes = rig.defaults.writes
         automation.setLeadingSensor(nil)
-        try check(!automation.configuration.isEnabled && automation.configuration.sensorID == other, "none twice changes nothing")
+        try check(rig.defaults.writes == writes && !automation.configuration.isEnabled
+                  && automation.configuration.sensorID == other, "none twice saves nothing")
+
+        // The menu lists the indoor thermometers and the leading one even if set outdoor since;
+        // with no outlet, only the leading one, so the rule can be turned off but not moved.
+        var inside = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        inside.placement = .indoor
+        let unplaced = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        var outside = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        outside.placement = .outdoor
+        var leader = SensorSnapshot(id: UUID(), name: "LYWSD03MMC")
+        leader.placement = .outdoor
+        let sensors = [inside, unplaced, outside, leader]
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id],
+                  "rule off: the indoor thermometers")
+        try check(automation.menuChoices(among: sensors, hasOutlet: false).isEmpty, "rule off, no outlet: none to pick")
+        automation.setLeadingSensor(leader.id)
+        try check(automation.menuChoices(among: sensors, hasOutlet: true).map(\.id) == [inside.id, unplaced.id, leader.id],
+                  "an outdoor leader stays in the menu")
+        try check(automation.menuChoices(among: sensors, hasOutlet: false).map(\.id) == [leader.id],
+                  "no outlet: only the leader, so the rule is not moved")
     }
 
     @MainActor

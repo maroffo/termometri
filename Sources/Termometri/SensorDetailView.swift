@@ -1,3 +1,5 @@
+// ABOUTME: A thermometer's window: name, indoor or outdoor placement, current reading and the history charts
+// ABOUTME: Says whether the thermometer is shared online or leads the heater rule, and opens that settings section
 import AppKit
 import Charts
 import SwiftUI
@@ -203,10 +205,7 @@ private struct SensorUsesView: View {
     @ObservedObject var heater: HeaterAutomation
     let openSettings: (SettingsSection) -> Void
 
-    private var isOutdoor: Bool { sensor.placement == .outdoor }
-    private var sharedOn: [PWSSharing] {
-        [sharing, windySharing].filter { $0.configuration.isEnabled && $0.configuration.sensorID == sensor.id }
-    }
+    private var sharedOn: [PWSSharing] { [sharing, windySharing].filter { $0.shares(sensor.id) } }
     private var leads: Bool { heater.leadingSensorID == sensor.id }
 
     var body: some View {
@@ -219,13 +218,16 @@ private struct SensorUsesView: View {
                     Label("Comanda il termoventilatore", systemImage: "heater.vertical")
                 }
                 if sharedOn.isEmpty, !leads {
-                    Text(isOutdoor ? "Non condiviso online." : "Non comanda il termoventilatore.")
+                    Text(sensor.placement == .outdoor ? "Non condiviso online." : "Non comanda il termoventilatore.")
                         .foregroundStyle(.secondary)
                 }
             }
             .font(.callout)
             Spacer()
-            Button("Impostazioni…") { openSettings(isOutdoor ? .pwsweather : .heater) }
+            Button("Impostazioni…") {
+                openSettings(.forThermometer(isOutdoor: sensor.placement == .outdoor,
+                                             sharedOn: sharedOn.map(\.service), leads: leads))
+            }
         }
     }
 }
