@@ -24,7 +24,12 @@ swiftc -parse-as-library -warnings-as-errors -Onone -enable-testing -module-cach
 swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
   -I "$testable_dir" -L "$testable_dir" -lThermometerCore \
   Sources/Termometri/DirigeraKeychain.swift Sources/Termometri/DirigeraConnection.swift \
-  Tests/DirigeraTests.swift -o "$build_dir/DirigeraTests"
+  Tests/TestDefaults.swift Tests/DirigeraTests.swift -o "$build_dir/DirigeraTests"
 "$build_dir/DirigeraTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Sources/Termometri/PresenceMonitor.swift \
+  Tests/TestDefaults.swift Tests/PresenceTests.swift -o "$build_dir/PresenceTests"
+"$build_dir/PresenceTests"
 plutil -lint dist/Termometri.app/Contents/Info.plist
 codesign --verify --strict dist/Termometri.app

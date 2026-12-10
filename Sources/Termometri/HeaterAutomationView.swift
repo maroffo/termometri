@@ -1,4 +1,4 @@
-// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: pairing with the DIRIGERA hub and choice of the outlet
+// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: DIRIGERA pairing, outlet choice and presence settings
 // ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; it never switches the outlet
 import SwiftUI
 import ThermometerCore
@@ -7,6 +7,7 @@ private typealias HeaterViewState<Value> = SwiftUI.State<Value>
 
 struct HeaterAutomationView: View {
     @ObservedObject var connection: DirigeraConnection
+    let presence: PresenceMonitor
     @HeaterViewState private var host = ""
 
     var body: some View {
@@ -23,6 +24,8 @@ struct HeaterAutomationView: View {
                     if connection.isPairing || connection.isLoading { ProgressView().controlSize(.small) }
                     Text(connection.message).font(.callout)
                 }
+                Divider()
+                HeaterPresenceView(presence: presence)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
