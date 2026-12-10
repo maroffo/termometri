@@ -377,11 +377,12 @@ passato meno di un giorno (se nel frattempo il termoventilatore è stato acceso 
 a mano, quel consumo finisce nell’accensione chiusa). La lettura finale manca quando
 l’accensione viene chiusa senza comandare la presa, o quando, dopo uno stop o un’uscita,
 la presa è già di nuovo accesa alla rilettura o la regola la riaccende prima che il
-contatore risponda. Se la presa torna accesa nei 10 minuti dopo uno spegnimento, o se la
-regola viene disattivata, la rilettura si ferma e resta il valore più alto letto fino ad
-allora. Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un
-minuto dopo quella reale. Lo storico servirà a regolare soglie e durata. Termometri
-decide solo mentre è aperto e il Mac è sveglio.
+contatore risponda. Se la presa torna accesa nei 10 minuti dopo uno spegnimento, o se
+Termometri smette di leggerla (regola disattivata, nessuna presa scelta, DIRIGERA
+dimenticato), la rilettura si ferma e resta il valore più alto letto fino ad allora.
+Un’accensione a mano risulta iniziata alla prima lettura che la vede, fino a un minuto
+dopo quella reale. Lo storico servirà a regolare soglie e durata. Termometri decide solo
+mentre è aperto e il Mac è sveglio.
 
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.

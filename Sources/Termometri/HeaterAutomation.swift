@@ -77,6 +77,8 @@ final class HeaterAutomation: ObservableObject {
     private let environment: Environment
     private var outlets: Set<String>
     private var meterFollowUp: HeaterMeterFollowUp?
+    /// Readings in a row that found the follow-up's meter missing from the hub.
+    private var meterMissingReads = 0
     private var sceneCheck: (wanted: [DirigeraSafetyScene], at: Date)?
     private var lastSceneWrite: Date?
     /// Readings in a row that found the outlet missing from the hub.
@@ -192,6 +194,8 @@ final class HeaterAutomation: ObservableObject {
     /// switch-on on its way stops or is undone. The heater, if on, is switched off by the hub's scene B.
     func forgetHub() {
         endLocally(.hubForgotten)
+        // Without a hub nothing would see the heater switched on by hand: a counter still settling is given up.
+        if let followUp = meterFollowUp { endFollowUp(followUp) }
         problem = nil
     }
 
@@ -242,12 +246,14 @@ final class HeaterAutomation: ObservableObject {
         // The rule off for this outlet, also while moving to another one, and nothing running: the next activation
         // starts from a fresh reading.
         if !isActive, !isOpen, state.expectedIsOn != nil { forgetObservations() }
-        // The same with nothing moving: the minute reads that would see the heater switched on by hand stop, so a
-        // counter still settling is given up and the session keeps the end it has.
-        if !isActive, !isOpen, !isMoving, let followUp = meterFollowUp { endFollowUp(followUp) }
         let wanted = isActive ? safetyScenes(for: outletID ?? "") : []
-        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything.
-        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else { return }
+        // Nothing to switch, no outlet to leave and nothing left on the hub: the hub is not asked anything. Without the
+        // minute reads a switch-on by hand would go unseen, so a counter still settling is given up: the session keeps
+        // the end it has.
+        guard isActive || isOpen || isMoving || sceneCheck?.wanted != wanted else {
+            if let followUp = meterFollowUp { endFollowUp(followUp) }
+            return
+        }
         guard let hub = environment.hub() else {
             if isActive || isOpen {
                 problem = "DIRIGERA non disponibile: Termometri non può comandare il termoventilatore. Controlla l’abbinamento in Impostazioni › DIRIGERA."
@@ -577,14 +583,16 @@ final class HeaterAutomation: ObservableObject {
     private func followMeter(outletID: String, startedAt: Date, closedAt: Date) {
         guard outletID == environment.outletID(), let meterID = environment.meterID() else { return }
         meterFollowUp = HeaterMeterFollowUp(outletID: outletID, meterID: meterID, startedAt: startedAt, closedAt: closedAt)
+        meterMissingReads = 0
         save()
     }
 
-    /// Reads the meter again for the session closed last and keeps a counter that grew as its end.
+    /// Reads the meter again for the session closed last and keeps a counter that grew as its end. Anything open on
+    /// the outlet ends it: a session, a switch-on by hand, or a switch-on cut short by sleep or quit, which may have
+    /// drawn for a moment.
     private func settleMeter(hub: any DirigeraHubAPI) async {
         guard let followUp = meterFollowUp else { return }
-        let heaterRuns = state.session != nil || state.manualSince != nil
-        switch followUp.step(at: environment.now(), outlet: outletID, outletIsOn: outletIsOn, isOpen: heaterRuns) {
+        switch followUp.step(at: environment.now(), outlet: outletID, outletIsOn: outletIsOn, isOpen: isOpen) {
         case .wait:
             return
         case .drop:
@@ -594,13 +602,17 @@ final class HeaterAutomation: ObservableObject {
             do {
                 meter = try await hub.device(id: followUp.meterID)
             } catch DirigeraError.deviceNotFound {
-                // The meter left the hub, for example after pairing it again: no later step will find it either.
-                endFollowUp(followUp)
+                // The meter left the hub, for example after pairing it again, once two readings in a row say so, as for
+                // the outlet: no later step would find it.
+                meterMissingReads += 1
+                if meterMissingReads >= 2 { endFollowUp(followUp) }
                 return
             } catch {
                 // A hub that did not answer: a later step tries again.
+                meterMissingReads = 0
                 return
             }
+            meterMissingReads = 0
             // A meter the hub cannot reach may report an old counter: a later step tries again.
             guard meter.isReachable, let energy = meter.totalEnergy, meterFollowUp == followUp,
                   let store = environment.store() else { return }
