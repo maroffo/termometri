@@ -65,7 +65,7 @@ struct HeaterRuleView: View {
         let window = configuration.window
         let start = Self.time(window.startMinute)
         let end = Self.time(window.endMinute)
-        let scene = Int((configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra) / 60)
+        let scene = Int(configuration.safetyOffAfter / 60)
         let pause = Int(configuration.manualPause / 3600)
         return "Accende tutti i giorni tra le \(start) e le \(end), solo con te vicino al Mac (dispositivi scelti nella sezione Presenza) e con una misura degli ultimi 20 minuti; dopo uno spegnimento passano almeno 10 minuti prima di riaccendere. Durante un’accensione il termometro viene letto ogni 5 minuti. Con la regola attiva, il DIRIGERA spegne da solo il termoventilatore \(scene) minuti dopo ogni accensione, anche fatta a mano, e alle \(end), anche con il Mac spento o in stop. Se lo accendi o lo spegni a mano, la regola si ferma per \(pause) ore, al massimo fino alle \(end)."
     }

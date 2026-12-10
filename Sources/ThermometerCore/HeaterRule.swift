@@ -68,6 +68,8 @@ public struct HeaterRuleConfiguration: Codable, Equatable, Sendable {
     public var maxOnDuration: TimeInterval {
         didSet { maxOnDuration = Self.clamped(maxOnDuration, Self.maxOnRange) }
     }
+    /// When the hub's safety scene B switches off after a switch-on, with the current maximum duration.
+    public var safetyOffAfter: TimeInterval { maxOnDuration + Self.sceneExtra }
     public var window: DailyWindow {
         didSet { if !window.isValid { window = Self.defaultWindow } }
     }
@@ -221,7 +223,7 @@ public enum HeaterPolicy {
                 // The hub may still report the state from before our command.
             } else if outlet.isOn, onSince == nil, let reason = state.pendingOff,
                       outlet.at.timeIntervalSince(state.lastCommandAt ?? .distantPast)
-                        < configuration.maxOnDuration + Rule.sceneExtra + Rule.safetyMargin {
+                        < configuration.safetyOffAfter + Rule.safetyMargin {
                 // Our switch-off before a stop did not hold, or a switch-on landed after it: off again. Later than
                 // scene B's delay after the stop, the hub would have switched that one off: found on, it is by hand.
                 state.pendingOff = nil
@@ -247,7 +249,7 @@ public enum HeaterPolicy {
                     // A second, later reading confirms it: switched by hand, at about the first reading.
                     if outlet.isOn {
                         state.manualSince = first
-                        state.sceneBAfter = configuration.maxOnDuration + Rule.sceneExtra
+                        state.sceneBAfter = configuration.safetyOffAfter
                     } else if onSince != nil {
                         decision.endedSession = .manual
                         state.session = nil
@@ -305,7 +307,7 @@ public enum HeaterPolicy {
               let temperature = inputs.temperature, temperature < configuration.onBelow,
               state.lastSwitchAt.map({ now.timeIntervalSince($0) >= Rule.minimumOff }) ?? true else { return decision }
         state.session = HeaterSession(startedAt: now)
-        state.sceneBAfter = configuration.maxOnDuration + Rule.sceneExtra
+        state.sceneBAfter = configuration.safetyOffAfter
         state.expectedIsOn = true
         state.lastCommandAt = now
         state.lastSwitchAt = now
@@ -327,11 +329,18 @@ public enum HeaterPolicy {
     /// margin, was switched off by them.
     public static func switchedOffBySafetyScene(since start: Date, sceneBAfter: TimeInterval?, at date: Date,
                                          _ configuration: HeaterRuleConfiguration, calendar: Calendar) -> Bool {
-        typealias Rule = HeaterRuleConfiguration
-        let sceneB = start.addingTimeInterval(sceneBAfter ?? configuration.maxOnDuration + Rule.sceneExtra)
+        let first = safetySwitchOff(after: start, sceneBAfter: sceneBAfter, configuration, calendar: calendar)
+        return date >= first.addingTimeInterval(-HeaterRuleConfiguration.safetyMargin)
+    }
+
+    /// The first of the scenes' switch-offs after a switch-on at `start`: B, `sceneBAfter` later (by default the
+    /// current maximum duration plus five minutes), or C, at the next end of the window.
+    public static func safetySwitchOff(after start: Date, sceneBAfter: TimeInterval?, _ configuration: HeaterRuleConfiguration,
+                                       calendar: Calendar) -> Date {
+        let sceneB = start.addingTimeInterval(sceneBAfter ?? configuration.safetyOffAfter)
         var sceneC = configuration.window.end(on: start, calendar: calendar)
         if sceneC <= start { sceneC = calendar.date(byAdding: .day, value: 1, to: sceneC) ?? sceneC }
-        return date >= sceneB.addingTimeInterval(-Rule.safetyMargin) || date >= sceneC.addingTimeInterval(-Rule.safetyMargin)
+        return min(sceneB, sceneC)
     }
 
     /// A manual change pauses the rule, but never past the end of the current window.

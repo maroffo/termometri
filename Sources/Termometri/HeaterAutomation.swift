@@ -56,6 +56,8 @@ final class HeaterAutomation: ObservableObject {
 
     @Published private(set) var configuration: HeaterRuleConfiguration
     @Published private(set) var state: HeaterRuleState
+    /// Grows after each session written to the history, so the charts reload once the row is there.
+    @Published private(set) var sessionsRevision = 0
     /// The outlet as the rule last read it, and when; nil when the hub could not say.
     @Published private(set) var outletIsOn: Bool?
     @Published private(set) var outletReadAt: Date?
@@ -346,7 +348,7 @@ final class HeaterAutomation: ObservableObject {
                 return
             }
             // The meter's counter before the heater draws anything.
-            let energy = await meterEnergy(hub: hub)
+            let energy = await meterEnergy(hub: hub, outletID: outletID)
             guard state == settled else { return }
             do {
                 try await hub.setOutlet(id: outletID, isOn: true)
@@ -393,7 +395,7 @@ final class HeaterAutomation: ObservableObject {
             if decision.manualChange, let since = next.manualSince {
                 lastAction = "Acceso a mano alle \(clock(since))\(pause)."
                 if let sensorID = configuration.sensorID {
-                    let conditions = await measure(hub: hub)
+                    let conditions = await measure(hub: hub, outletID: outletID)
                     record {
                         try $0.openHeaterSession(outletID: outletID, sensorID: sensorID, origin: .manual, at: since,
                                                  conditions: conditions)
@@ -439,7 +441,7 @@ final class HeaterAutomation: ObservableObject {
     }
 
     private func safetyScenes(for outletID: String) -> [DirigeraSafetyScene] {
-        [.maxDuration(outletID: outletID, seconds: configuration.maxOnDuration + HeaterRuleConfiguration.sceneExtra),
+        [.maxDuration(outletID: outletID, seconds: configuration.safetyOffAfter),
          .dailyOff(outletID: outletID, minute: configuration.window.endMinute)]
     }
 
@@ -546,22 +548,24 @@ final class HeaterAutomation: ObservableObject {
     private func close(startedAt: Date?, outletID: String, at date: Date, reason: HeaterOffReason,
                        hub: any DirigeraHubAPI) async {
         guard let startedAt else { return }
-        let conditions = await measure(hub: hub)
+        let conditions = await measure(hub: hub, outletID: outletID)
         record {
             try $0.closeHeaterSession(outletID: outletID, startedAt: startedAt, at: date, reason: reason,
                                       conditions: conditions)
         }
     }
 
-    private func measure(hub: any DirigeraHubAPI) async -> HeaterSessionRecord.Conditions {
-        let energy = await meterEnergy(hub: hub)
+    private func measure(hub: any DirigeraHubAPI, outletID: String) async -> HeaterSessionRecord.Conditions {
+        let energy = await meterEnergy(hub: hub, outletID: outletID)
         let reading = configuration.sensorID.flatMap(environment.reading)
         return HeaterSessionRecord.Conditions(energy: energy, indoor: reading?.temperature,
                                               outdoor: environment.outdoorTemperature())
     }
 
-    private func meterEnergy(hub: any DirigeraHubAPI) async -> Double? {
-        guard let meterID = environment.meterID() else { return nil }
+    /// The meter belongs to the chosen outlet: for a session on the outlet chosen before, no counter rather than another
+    /// outlet's, which would make up its consumption.
+    private func meterEnergy(hub: any DirigeraHubAPI, outletID: String) async -> Double? {
+        guard outletID == environment.outletID(), let meterID = environment.meterID() else { return nil }
         return try? await hub.device(id: meterID).totalEnergy
     }
 
@@ -569,6 +573,7 @@ final class HeaterAutomation: ObservableObject {
         guard let store = environment.store() else { return }
         do {
             try write(store)
+            sessionsRevision += 1
         } catch {
             problem = "Impossibile salvare l’accensione del termoventilatore nello storico."
         }
