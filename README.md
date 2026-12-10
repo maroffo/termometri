@@ -105,8 +105,10 @@ l’uscita da Termometri o un cambio di presa durante l’accensione), o se il c
 tornato indietro. Sul termometro che guida la regola, senza accensioni l’intestazione dice
 “Nessuna accensione con questo termometro nelle ultime 24 ore”: se la regola è stata
 spostata da poco, le accensioni precedenti restano sul termometro di prima. Nei grafici,
-un’accensione rimasta aperta nello storico finisce alla durata massima attuale più 5
-minuti dall’inizio: di solito la scena di sicurezza del DIRIGERA l’ha già spenta.
+un’accensione finisce al più tardi al primo spegnimento delle scene di sicurezza del
+DIRIGERA, la durata massima attuale più 5 minuti dall’inizio o la fine della fascia
+oraria: vale per un’accensione rimasta aperta nello storico e per una chiusa solo al
+risveglio del Mac, dopo uno spegnimento non riuscito prima dello stop.
 
 La raccolta avviene mentre il Mac è sveglio, la sessione utente è aperta e l’app
 è in esecuzione. Non si recuperano le misure che il sensore potrebbe aver

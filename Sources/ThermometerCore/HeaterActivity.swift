@@ -13,20 +13,29 @@ public struct HeaterActivity: Equatable, Sendable {
     /// back, and wholly inside the window: a session cut by the window cannot have its consumption cut without inventing it.
     public let energy: Double?
 
-    /// An open session is drawn until `now`, but at most the rule's scene B delay after it began: unless the maximum
-    /// duration changed since, the safety scene on the hub has switched the outlet off by then, so a session left open by
-    /// mistake does not colour the whole window.
-    public init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, rule: HeaterRuleConfiguration) {
-        self.init(sessions: sessions, window: window, now: now, openLimit: rule.safetyOffAfter)
+    /// An open session is drawn until `now`, and every session at most until the first safety switch-off on the hub
+    /// (scene B, with the current maximum duration, or scene C at the end of the window): a session left open by mistake,
+    /// or closed only at a wake after a switch-off that failed before the sleep, does not show hours that never happened.
+    public init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, rule: HeaterRuleConfiguration,
+                calendar: Calendar = .current) {
+        self.init(sessions: sessions, window: window, now: now) {
+            HeaterPolicy.safetySwitchOff(after: $0, sceneBAfter: nil, rule, calendar: calendar)
+        }
     }
 
-    /// The same with the cap given directly, `openLimit` after each open session began.
+    /// The same with the cap given directly, `openLimit` after each session began.
     public init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, openLimit: TimeInterval) {
+        self.init(sessions: sessions, window: window, now: now) { $0.addingTimeInterval(openLimit) }
+    }
+
+    /// `latestEnd` gives, for a session's start, the moment the hub had switched it off at the latest. The energy keeps
+    /// the recorded ends: the meter's counter was read then, and it does not grow once the heater is off.
+    private init(sessions: [HeaterSessionRecord], window: DateInterval, now: Date, latestEnd: (Date) -> Date) {
         var cut: [DateInterval] = []
         var total = 0.0
         var energyKnown = true
         for session in sessions {
-            let end = session.endedAt ?? min(now, session.startedAt.addingTimeInterval(openLimit))
+            let end = min(session.endedAt ?? now, latestEnd(session.startedAt))
             let lower = max(session.startedAt, window.start)
             let upper = min(end, window.end)
             guard upper > lower else { continue }

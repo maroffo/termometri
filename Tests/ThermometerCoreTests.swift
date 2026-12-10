@@ -645,8 +645,9 @@ struct ThermometerCoreTests {
                                                      conditions: .init(energy: session.energy.1, indoor: nil, outdoor: nil))
                     }
                 }
+                // A cap far away: the safety switch-off has its own cases below.
                 result = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: window), window: window,
-                                        now: now ?? window.end, openLimit: 3900)
+                                        now: now ?? window.end, openLimit: 4 * 3600)
             }
             return result!
         }
@@ -706,19 +707,39 @@ struct ThermometerCoreTests {
             try expect(reversed.periods.map { $0.start.timeIntervalSince(t0) } == [600, 4000], "Fasce in ordine: \(reversed.periods)")
         }
 
-        // The open-session cap is the rule's scene B delay: 65 minutes by default, 95 with a 90-minute maximum.
+        // Every session ends in the chart by the first safety switch-off: scene B after the maximum duration plus five
+        // minutes (65 minutes by default, 95 with a 90-minute maximum), or scene C at the end of the window.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
         try withStore { store, _ in
             let sensor = UUID()
             try store.openHeaterSession(outletID: "plug_1", sensorID: sensor, origin: .manual, at: t0,
                                         conditions: .init(energy: nil, indoor: nil, outdoor: nil))
             var rule = HeaterRuleConfiguration()
             var forgotten = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: day), window: day,
-                                           now: day.end, rule: rule)
+                                           now: day.end, rule: rule, calendar: utc)
             try expect(forgotten.duration == 65 * 60, "Aperta per errore: fino alla scena B, \(forgotten.duration)")
             rule.maxOnDuration = 90 * 60
             forgotten = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: day), window: day,
-                                       now: day.end, rule: rule)
+                                       now: day.end, rule: rule, calendar: utc)
             try expect(forgotten.duration == 95 * 60, "Con la durata massima attuale: \(forgotten.duration)")
+        }
+        try withStore { store, _ in
+            // Closed late, at a wake eight hours on, after a switch-off before the sleep that failed: at 09:00 UTC scene
+            // B ends it at 10:05; at 19:30 UTC scene C, at the window's 20:00, comes first.
+            let sensor = UUID()
+            let none = HeaterSessionRecord.Conditions(energy: nil, indoor: nil, outdoor: nil)
+            for (outlet, start) in [("plug_1", 3600.0), ("plug_2", 11.5 * 3600)] {
+                let begin = t0.addingTimeInterval(start)
+                try store.openHeaterSession(outletID: outlet, sensorID: sensor, origin: .automatic, at: begin, conditions: none)
+                try store.closeHeaterSession(outletID: outlet, startedAt: begin, at: begin.addingTimeInterval(8 * 3600),
+                                             reason: .sleep, conditions: none)
+            }
+            let late = HeaterActivity(sessions: try store.heaterSessions(for: sensor, overlapping: day), window: day,
+                                      now: day.end, rule: HeaterRuleConfiguration(), calendar: utc)
+            try expect(late.periods == [DateInterval(start: t0.addingTimeInterval(3600), duration: 65 * 60),
+                                        DateInterval(start: t0.addingTimeInterval(11.5 * 3600), duration: 30 * 60)],
+                       "Chiuse in ritardo: fino alla scena B o alla scena C, \(late.periods)")
         }
 
         // The headline: the summary when there is one; with no session, a line only for the thermometer leading the rule.
