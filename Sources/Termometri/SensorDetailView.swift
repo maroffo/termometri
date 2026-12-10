@@ -80,6 +80,8 @@ private struct SensorDetailView: View {
                     PWSSharingView(sharing: monitor.sharing, sensor: sensor)
                     if sensor.placement == .outdoor {
                         PWSSharingView(sharing: monitor.windySharing, sensor: sensor)
+                    } else {
+                        HeaterAutomationView(connection: monitor.dirigera)
                     }
                     Divider()
                     HStack {

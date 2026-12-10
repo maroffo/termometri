@@ -1,0 +1,142 @@
+// ABOUTME: "Termoventilatore" section of an indoor sensor's detail: pairing with the DIRIGERA hub and choice of the outlet
+// ABOUTME: Shows the outlet state and power as the hub reported them at the last refresh; it never switches the outlet
+import SwiftUI
+import ThermometerCore
+
+private typealias HeaterViewState<Value> = SwiftUI.State<Value>
+
+struct HeaterAutomationView: View {
+    @ObservedObject var connection: DirigeraConnection
+    @HeaterViewState private var host = ""
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Collega Termometri all’hub IKEA DIRIGERA per vedere lo stato della presa del termoventilatore. Il collegamento resta nella rete di casa, senza cloud. Hub e presa sono gli stessi per tutti i termometri interni.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if connection.isPaired {
+                    pairedContent
+                } else {
+                    pairingContent
+                }
+                HStack {
+                    if connection.isPairing || connection.isLoading { ProgressView().controlSize(.small) }
+                    Text(connection.message).font(.callout)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Termoventilatore · \(connection.isPaired ? "DIRIGERA abbinato" : "DIRIGERA non abbinato")",
+                  systemImage: "heater.vertical")
+        }
+        .onAppear {
+            if connection.isPaired, host.isEmpty { host = connection.configuration.host ?? "" }
+            if connection.isPaired, connection.devicesFetchedAt == nil { connection.refresh() }
+        }
+    }
+
+    @ViewBuilder private var pairingContent: some View {
+        TextField("Indirizzo del DIRIGERA, per esempio gw2-….local o 192.168.1.19", text: $host)
+            .textFieldStyle(.roundedBorder)
+            .disabled(connection.isPairing)
+            .accessibilityLabel("Indirizzo del DIRIGERA")
+        Text("Premi Abbina, poi il pulsante sotto il DIRIGERA entro due minuti. Il token di accesso viene salvato nel Portachiavi.")
+            .font(.caption).foregroundStyle(.secondary)
+        if connection.isPairing {
+            Button("Annulla") { connection.cancelPairing() }
+        } else {
+            Button("Abbina") { connection.pair(host: host) }
+                .disabled(host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    @ViewBuilder private var pairedContent: some View {
+        Picker("Presa del termoventilatore", selection: Binding(
+            get: { connection.configuration.outletID },
+            set: { connection.selectOutlet($0) }
+        )) {
+            Text("Nessuna").tag(String?.none)
+            ForEach(connection.outlets, id: \.id) { outlet in
+                Text(outlet.name).tag(Optional(outlet.id))
+            }
+        }
+        .disabled(connection.isPairing)
+        if let outlet = connection.outlet {
+            Text(status(of: outlet)).font(.callout)
+        } else if connection.isOutletMissing {
+            Text("La presa scelta non è più nel DIRIGERA. Scegline un’altra.")
+                .font(.callout).foregroundStyle(.orange)
+        }
+        if let fetchedAt = connection.devicesFetchedAt {
+            Text("Stato letto alle \(fetchedAt.formatted(date: .omitted, time: .shortened)). Premi Aggiorna per rileggerlo.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let fingerprint = connection.configuration.certificateSHA256 {
+            Text("Impronta del certificato del DIRIGERA (SHA-256): \(Self.grouped(fingerprint))")
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        if let changed = connection.changedCertificate {
+            changedCertificateContent(changed)
+        }
+        TextField("Indirizzo del DIRIGERA", text: $host)
+            .textFieldStyle(.roundedBorder)
+            .disabled(connection.isPairing || connection.changedCertificate != nil)
+            .accessibilityLabel("Indirizzo del DIRIGERA")
+        Text("Se il DIRIGERA cambia indirizzo, scrivi quello nuovo e premi Abbina di nuovo: Termometri lo confronta con il certificato abbinato e tiene la presa scelta.")
+            .font(.caption).foregroundStyle(.secondary)
+        HStack {
+            if connection.isPairing {
+                Button("Annulla") { connection.cancelPairing() }
+            } else {
+                Button("Aggiorna") { connection.refresh() }
+                    .disabled(connection.isLoading || connection.changedCertificate != nil)
+                Button("Abbina di nuovo") { connection.repair(host: host) }
+                    .disabled(connection.changedCertificate != nil
+                              || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Spacer()
+            Button("Dimentica il DIRIGERA") { connection.forget() }
+        }
+    }
+
+    /// Both fingerprints side by side: accepting continues the pairing with exactly the new certificate.
+    @ViewBuilder private func changedCertificateContent(_ changed: DirigeraConnection.ChangedCertificate) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Il DIRIGERA presenta un certificato diverso", systemImage: "exclamationmark.shield")
+                .font(.callout.bold()).foregroundStyle(.orange)
+            Text("Abbinato: \(Self.grouped(changed.paired))")
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("Presentato ora: \(Self.grouped(changed.fingerprint))")
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("Accetta solo se hai appena aggiornato o sostituito il DIRIGERA. Se non sai perché il certificato è cambiato, premi Non accettare: potrebbe essere un altro dispositivo della rete che si spaccia per l’hub.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Accetta il nuovo certificato e abbina") { connection.acceptChangedCertificate() }
+                Button("Non accettare") { connection.refuseChangedCertificate() }
+            }
+        }
+    }
+
+    private func status(of outlet: DirigeraDevice) -> String {
+        guard outlet.isReachable else { return "La presa non risponde al DIRIGERA." }
+        let state: String
+        switch outlet.isOn {
+        case true?: state = "Accesa"
+        case false?: state = "Spenta"
+        case nil: state = "Stato sconosciuto"
+        }
+        guard let power = connection.meter?.activePower else { return state }
+        return "\(state) · \(power.formatted(.number.precision(.fractionLength(0)))) W"
+    }
+
+    /// 64 hex digits in groups of four, easier to compare by eye.
+    private static func grouped(_ fingerprint: String) -> String {
+        stride(from: 0, to: fingerprint.count, by: 4).map { offset in
+            let start = fingerprint.index(fingerprint.startIndex, offsetBy: offset)
+            let end = fingerprint.index(start, offsetBy: 4, limitedBy: fingerprint.endIndex) ?? fingerprint.endIndex
+            return String(fingerprint[start..<end])
+        }.joined(separator: " ")
+    }
+}

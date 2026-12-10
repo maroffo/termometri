@@ -13,5 +13,18 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
   Sources/Termometri/StationKeychain.swift Sources/Termometri/PWSSharing.swift \
   Tests/PWSSharingTests.swift -o "$build_dir/PWSSharingTests"
 "$build_dir/PWSSharingTests"
+# The DIRIGERA tests reach internal pieces (transport, pin, session) through @testable,
+# so they link a separate debug build of ThermometerCore; the app keeps the optimized one.
+testable_dir="$build_dir/testable"
+mkdir -p "$testable_dir"
+swiftc -parse-as-library -warnings-as-errors -Onone -enable-testing -module-cache-path "$build_dir/ModuleCache" \
+  -emit-library -static -emit-module -module-name ThermometerCore \
+  -emit-module-path "$testable_dir/ThermometerCore.swiftmodule" \
+  Sources/ThermometerCore/*.swift -o "$testable_dir/libThermometerCore.a"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$testable_dir" -L "$testable_dir" -lThermometerCore \
+  Sources/Termometri/DirigeraKeychain.swift Sources/Termometri/DirigeraConnection.swift \
+  Tests/DirigeraTests.swift -o "$build_dir/DirigeraTests"
+"$build_dir/DirigeraTests"
 plutil -lint dist/Termometri.app/Contents/Info.plist
 codesign --verify --strict dist/Termometri.app

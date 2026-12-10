@@ -9,6 +9,7 @@ LYWSD03MMC e mostra le misure nella barra dei menu.
 - Grafici delle ultime 24 ore, 30 giorni e 12 mesi.
 - Storico locale in SQLite, conservato tra un avvio e l’altro.
 - Condivisione opzionale delle letture esterne con PWSweather e Windy.com.
+- Collegamento a un hub IKEA DIRIGERA e scelta della presa del termoventilatore.
 
 L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth e
 SQLite di macOS, senza dipendenze esterne.
@@ -18,6 +19,8 @@ SQLite di macOS, senza dipendenze esterne.
 - macOS 13 o successivo, su un Mac con Apple Silicon. I Mac Intel non sono supportati.
 - Bluetooth attivo e sensori raggiungibili dal Mac.
 - Swift 6 o successivo e Command Line Tools di Xcode.
+- Facoltativo, per la sezione Termoventilatore: un hub IKEA DIRIGERA nella stessa rete
+  e, su macOS 15 e successivi, il permesso di accesso alla rete locale.
 
 Il protocollo è stato verificato su LYWSD03MMC con hardware B1.4 e firmware
 originale 2.1.1_0159. La compatibilità con altre revisioni non è garantita.
@@ -161,12 +164,88 @@ usato per PWSweather. I due invii hanno credenziali, conferme e interruttori
 separati. Windy può impiegare fino a 15 minuti per mostrare una nuova stazione
 sulla mappa. Il link alla mappa è nella scheda della stazione.
 
+## Termoventilatore (IKEA DIRIGERA)
+
+Nel dettaglio dei termometri interni, la sezione **Termoventilatore** collega
+Termometri a un hub IKEA DIRIGERA nella rete di casa e permette di scegliere la
+presa del termoventilatore, anche una presa Matter di altre marche già aggiunta
+al DIRIGERA. Hub e presa sono unici per il Mac: la sezione compare nel dettaglio
+di ogni termometro interno, ma mostra sempre la stessa configurazione.
+Termometri non accende né spegne la presa.
+
+1. Inserisci l’indirizzo del DIRIGERA: il nome che l’hub annuncia in rete
+   (per esempio `gw2-….local`) oppure il suo indirizzo IPv4.
+2. Premi **Abbina**, poi il pulsante sotto il DIRIGERA entro due minuti.
+3. Scegli la presa nell’elenco.
+
+La sezione mostra lo stato della presa letto alla prima apertura dopo l’avvio,
+dopo l’abbinamento e a ogni **Aggiorna**: accesa o spenta e, se la presa misura i
+consumi, la potenza assorbita, con l’ora della lettura. Su macOS 15 e successivi,
+al primo collegamento macOS chiede il permesso di accedere alla rete locale; se
+l’hai negato, concedilo in Impostazioni di Sistema › Privacy e sicurezza › Rete
+locale. La comunicazione resta in casa e non passa dal cloud IKEA.
+
+Il DIRIGERA usa un certificato autofirmato. Durante il primo abbinamento
+Termometri si fida del primo certificato che riceve, ne memorizza l’impronta e da
+quel momento rifiuta qualsiasi altro certificato: il token di accesso viene inviato
+solo all’hub abbinato. Abbina il DIRIGERA quando sei sulla rete di casa. Per un
+controllo in più, confronta l’impronta mostrata nella sezione, a gruppi di quattro
+caratteri, con quella calcolata dal Terminale:
+
+```sh
+openssl s_client -connect <indirizzo-del-DIRIGERA>:8443 </dev/null 2>/dev/null \
+  | openssl x509 -outform DER | shasum -a 256 | cut -c1-64 | sed 's/.\{4\}/& /g'
+```
+
+Il comando passa dalla stessa rete dell’app: conferma che entrambi vedono lo stesso
+certificato, ma non smaschera un dispositivo che nella rete si spaccia per l’hub.
+
+Se l’hub non riconosce più Termometri, o presenta un certificato diverso da quello
+abbinato, la sezione lo segnala: premi **Abbina di nuovo** e il pulsante sotto il
+DIRIGERA. Il nuovo abbinamento usa l’indirizzo scritto nella sezione (all’inizio
+quello abbinato) e confronta il certificato con l’impronta conservata nel
+Portachiavi insieme al token. Se l’hub presenta un certificato diverso, Termometri
+si ferma prima di chiedere il token e mostra le due impronte, quella abbinata e
+quella presentata ora; finché non scegli, la sezione non rilegge l’hub. Accetta il
+nuovo certificato solo se hai appena aggiornato o sostituito il DIRIGERA: un certificato diverso
+senza un motivo può essere un altro dispositivo della rete che si spaccia per l’hub,
+e il comando del Terminale non basta a escluderlo. Se dopo aver accettato compare un
+terzo certificato, non accettarlo senza un motivo. La presa scelta resta; se l’hub
+abbinato non la elenca più, la sezione chiede di sceglierne un’altra.
+
+Se il DIRIGERA ha cambiato indirizzo, o l’hai sostituito con uno che ne ha un altro,
+la sezione lo segnala come non raggiungibile: scrivi l’indirizzo nuovo nella sezione
+e premi **Abbina di nuovo**. Lo stesso hub prosegue senza domande e tiene la presa
+scelta; un hub sostituito, o un dispositivo che si spaccia per l’hub, fa comparire le
+due impronte. Un hub sostituito allo stesso indirizzo si presenta direttamente con un
+certificato diverso.
+
+Se all’avvio il token non è più nel Portachiavi, la sezione mostra di nuovo il modulo
+di abbinamento: abbina l’hub come la prima volta. Se sparisce o non si riesce a
+leggere mentre l’app è aperta, premi prima **Dimentica il DIRIGERA**. In questi casi
+non c’è un certificato con cui confrontare: come al primo abbinamento, Termometri si
+fida del primo che riceve.
+
+**Dimentica il DIRIGERA** cancella dal Mac indirizzo, impronta, presa scelta e
+token; il DIRIGERA non viene avvisato e Termometri resta nell’elenco degli accessi
+dell’hub.
+
+L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
+può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.
+
 ## Dati locali
 
 Le ultime misure, i nomi, la posizione Interno/Esterno e la configurazione
 PWSweather priva della chiave API si trovano nelle preferenze `local.max.Termometri`.
 La chiave resta nel servizio Portachiavi `local.max.Termometri.pwsweather`.
 Questi identificativi sono mantenuti per compatibilità con i dati già salvati.
+
+Per il DIRIGERA, il token di accesso è nel servizio Portachiavi
+`local.max.Termometri.dirigera`, insieme all’indirizzo e all’impronta del certificato
+a cui appartiene: Termometri manda il token solo a quell’indirizzo e solo se l’hub
+presenta quel certificato. Senza questo elemento il DIRIGERA risulta non abbinato.
+Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una copia di
+indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni avvio.
 
 Tutte le letture storiche sono conservate, senza cancellazioni automatiche, in:
 
@@ -187,11 +266,13 @@ zsh test.sh
 
 Lo script compila l’app, esegue i test, controlla Info.plist e verifica la firma locale.
 I test coprono decodifica, intervalli di lettura, coda dei sensori, nomi, migrazione,
-persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello
-e condivisione PWSweather.
+persistenza SQLite, confini delle date, medie, estremi, vuoti nei grafici, regole del pannello,
+condivisione PWSweather e collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
+abbinamento, scelta della presa).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
-il Portachiavi è sostituito in memoria. I test non inviano dati reali, non leggono
-né modificano il Portachiavi del Mac e non simulano una lettura Bluetooth riuscita.
+il Portachiavi, e per il DIRIGERA anche le preferenze, sono sostituiti in memoria.
+I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e
+non simulano una lettura Bluetooth riuscita.
 Non sono richiesti XCTest o pacchetti esterni.
 
 In alternativa, `make check` esegue lo stesso script e `git diff --check`.
@@ -203,6 +284,9 @@ Confronta sensori e misure con i display fisici. Controlla anche il messaggio
 con Bluetooth spento e la ripresa della ricerca dopo la riaccensione.
 Un invio reale a PWSweather richiede una stazione, una chiave valida e attivazione
 esplicita nell’app.
+Per verificare il DIRIGERA, abbina l’hub, scegli la presa e confronta stato e potenza
+con l’app IKEA Home smart; controlla anche l’impronta del certificato con il comando
+della sezione Termoventilatore.
 
 ## Riferimenti
 
@@ -210,6 +294,8 @@ esplicita nell’app.
 - [Core Bluetooth](https://developer.apple.com/documentation/corebluetooth)
 - [Protocollo LYWSD03MMC](https://github.com/JsBergbau/MiTemperature2)
 - [Protocollo PWSweather](https://github.com/barneyonline/pwsweatherupload/blob/main/PWSweather-API_string_2020.txt)
+- [API locale del DIRIGERA (Leggin/dirigera)](https://github.com/Leggin/dirigera)
+- [API locale del DIRIGERA (lpgera/dirigera)](https://github.com/lpgera/dirigera)
 
 ## Licenza
 
