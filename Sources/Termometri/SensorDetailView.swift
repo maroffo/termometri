@@ -25,7 +25,8 @@ final class DetailWindows: NSObject, ObservableObject, NSWindowDelegate {
         window.minSize = NSSize(width: 660, height: 650)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(
-            rootView: SensorDetailView(monitor: monitor, sensorID: sensorID, openSettings: openSettings))
+            rootView: SensorDetailView(monitor: monitor, weather: monitor.weather, sensorID: sensorID,
+                                       openSettings: openSettings))
         window.delegate = self
         windows[sensorID] = window
         window.center()
@@ -47,6 +48,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
 private struct SensorDetailView: View {
     @ObservedObject var monitor: ThermometerMonitor
+    @ObservedObject var weather: AppleWeather
     let sensorID: UUID
     let openSettings: (SettingsSection) -> Void
     @ViewState private var draftName = ""
@@ -62,10 +64,8 @@ private struct SensorDetailView: View {
     @ViewState private var historyError: String?
 
     private var sensor: SensorSnapshot? { monitor.sensors.first { $0.id == sensorID } }
-    /// Read at drawing time, after a change is stored: the publisher sends it before.
-    private var showsWeather: Bool {
-        period == .day && sensor?.placement == .outdoor && monitor.weather.configuration.isEnabled
-    }
+    /// Only with the weather on and hours to draw: the axis does not grow 12 empty hours.
+    private var showsWeather: Bool { weather.configuration.isEnabled && !weatherHours.isEmpty }
 
     var body: some View {
         ScrollView {
@@ -132,7 +132,7 @@ private struct SensorDetailView: View {
                                              weather: showsWeather && metric != .battery ? WeatherKit.line(weatherHours) : [])
                             }
                         }
-                        if showsWeather, !weatherHours.isEmpty {
+                        if showsWeather {
                             WeatherAttribution()
                         }
                         if let first = points.first, let last = points.last {
@@ -155,10 +155,7 @@ private struct SensorDetailView: View {
         .onChange(of: sensor?.measurement?.timestamp) { _ in reloadHistory() }
         .onChange(of: sensor?.placement) { _ in reloadHistory() }
         // New hours of Apple Weather in the history, or the weather turned on or off.
-        .onReceive(monitor.weather.$revision.dropFirst()) { _ in
-            if period == .day { reloadHistory() }
-        }
-        .onReceive(monitor.weather.$configuration.map(\.isEnabled).removeDuplicates().dropFirst()) { _ in
+        .onReceive(weather.$revision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
         // A session written to the history moves the bands even with no new reading.
@@ -227,10 +224,8 @@ private struct SensorDetailView: View {
                                                                              end: chartEnd), now: chartEnd)
             : nil
         // Loaded whether or not the weather is on, so turning it on shows them at once; drawn only when it is.
-        weatherHours = period == .day && sensor?.placement == .outdoor
-            ? (try? monitor.weatherHours(overlapping: DateInterval(start: period.startDate(relativeTo: chartEnd),
-                                                                     end: chartEnd.addingTimeInterval(WeatherKit.forecastAhead)))) ?? []
-            : []
+        weatherHours = WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor)
+            .flatMap { try? monitor.weatherHours(overlapping: $0) } ?? []
         do {
             points = try monitor.history(for: sensorID, period: period, now: chartEnd)
             dailyTemperatures = period == .year

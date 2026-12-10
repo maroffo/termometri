@@ -13,9 +13,56 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) thr
     if !condition() { throw WeatherTestFailure(description: message) }
 }
 
+/// What the fake Apple server answers next, and every request it received.
+private final class StubState: @unchecked Sendable {
+    enum Reply { case status(Int, String), transportFailure, redirect(toHost: String) }
+    private let lock = NSLock()
+    private var replies: [Reply] = []
+    private var requests: [URLRequest] = []
+    func reset(_ replies: [Reply]) { lock.withLock { self.replies = replies; requests = [] } }
+    func next(for request: URLRequest) -> Reply {
+        lock.withLock {
+            requests.append(request)
+            return replies.isEmpty ? .status(500, "") : replies.removeFirst()
+        }
+    }
+    func recorded() -> [URLRequest] { lock.withLock { requests } }
+}
+
+private final class WeatherKitStub: URLProtocol, @unchecked Sendable {
+    static let state = StubState()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        switch Self.state.next(for: request) {
+        case .transportFailure:
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        case .status(let status, let body):
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        case .redirect(let host):
+            var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            components.host = host
+            var next = request
+            next.url = components.url
+            let response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": components.url!.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            // A refused redirect ends with the 302 itself, which the protocol must still deliver.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
 @main
 struct WeatherKitTests {
-    static func main() {
+    static func main() async {
         do {
             try credentials()
             try roundedLocation()
@@ -28,7 +75,8 @@ struct WeatherKitTests {
             try storedHours()
             try chartDomain()
             try forecastLine()
-            print("11 test meteo superati, nessuna richiesta ad Apple.")
+            try await clientTransport()
+            print("12 test meteo superati, nessuna richiesta ad Apple.")
         } catch {
             fputs("Test meteo fallito: \(error)\n", stderr)
             exit(1)
@@ -67,6 +115,10 @@ struct WeatherKitTests {
         try expect(!WeatherKitCredentials(teamID: "TEAM123456", serviceID: " ", keyID: "KEY1234567").isComplete,
                    "Un identificativo vuoto: credenziali incomplete")
         try expect(!WeatherKitCredentials().isComplete, "Credenziali vuote incomplete")
+        try expect(WeatherKitCredentials(teamID: "T", serviceID: "S", keyID: " KEY \n").keyID == "KEY",
+                   "Spazi tolti dall'ID della chiave")
+        try expect(!WeatherKitCredentials(teamID: "", serviceID: "S", keyID: "K").isComplete, "Team ID vuoto: incomplete")
+        try expect(!WeatherKitCredentials(teamID: "T", serviceID: "S", keyID: "").isComplete, "ID della chiave vuoto: incomplete")
     }
 
     static func roundedLocation() throws {
@@ -77,8 +129,27 @@ struct WeatherKitTests {
         try expect(WeatherKitLocation(latitude: 91, longitude: 0) == nil, "Latitudine fuori scala rifiutata")
         try expect(WeatherKitLocation(latitude: 0, longitude: -180.5) == nil, "Longitudine fuori scala rifiutata")
         try expect(WeatherKitLocation(latitude: .nan, longitude: 0) == nil, "Coordinate non numeriche rifiutate")
+        for (latitude, longitude) in [(90.0, 180.0), (-90.0, -180.0)] {
+            try expect(WeatherKitLocation(latitude: latitude, longitude: longitude) != nil, "Estremi \(latitude), \(longitude) accettati")
+        }
+        for (latitude, longitude) in [(90.01, 0.0), (-90.01, 0.0), (0.0, 180.01), (0.0, -180.01)] {
+            try expect(WeatherKitLocation(latitude: latitude, longitude: longitude) == nil,
+                       "Appena fuori scala rifiutato: \(latitude), \(longitude)")
+        }
         let decoded = try JSONDecoder().decode(WeatherKitLocation.self, from: JSONEncoder().encode(location))
         try expect(decoded == location, "Posizione salvata e riletta uguale")
+        let unrounded = try JSONDecoder().decode(WeatherKitLocation.self, from: Data(#"{"latitude":45.4567,"longitude":9.1234}"#.utf8))
+        try expect(unrounded.latitude == 45.46 && unrounded.longitude == 9.12, "Preferenze modificate a mano: riarrotondate")
+        do {
+            _ = try JSONDecoder().decode(WeatherKitLocation.self, from: Data(#"{"latitude":123,"longitude":9}"#.utf8))
+            throw WeatherTestFailure(description: "Posizione impossibile accettata dalle preferenze")
+        } catch is DecodingError {
+            // Expected: an edited preference cannot put an impossible position in the request.
+        }
+        let italian = Locale(identifier: "it_IT")
+        try expect(location.formatted(locale: italian) == "45,46° N, 9,19° E", "Posizione scritta in italiano")
+        let southWest = try unwrap(WeatherKitLocation(latitude: -33.87, longitude: -70.65), "Coordinate valide")
+        try expect(southWest.formatted(locale: italian) == "33,87° S, 70,65° O", "Sud e ovest")
     }
 
     static func signedToken() throws {
@@ -102,6 +173,20 @@ struct WeatherKitTests {
         let ecdsa = try P256.Signing.ECDSASignature(rawRepresentation: signature)
         try expect(key.publicKey.isValidSignature(ecdsa, for: Data("\(parts[0]).\(parts[1])".utf8)), "Firma verificata")
         try expect(!token.contains("="), "Base64 senza riempimento")
+        // A 64-byte signature in plain base64 almost always has a + or a /: ten tokens make missing both unlikely.
+        for _ in 0..<10 {
+            let other = try WeatherKit.token(credentials: credentials, privateKey: P256.Signing.PrivateKey(), issuedAt: now)
+            try expect(other.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) },
+                       "Solo l'alfabeto base64url: \(other)")
+        }
+        let short = try WeatherKit.token(credentials: credentials, privateKey: parsed, issuedAt: now, lifetime: 1800)
+        let shortClaims = try json(short.split(separator: ".")[1])
+        try expect((shortClaims["exp"] as? NSNumber)?.int64Value == Int64(now.timeIntervalSince1970) + 1800,
+                   "Durata scelta rispettata")
+        let standard = try WeatherKit.token(credentials: credentials, privateKey: parsed, issuedAt: now)
+        let standardClaims = try json(standard.split(separator: ".")[1])
+        try expect((standardClaims["exp"] as? NSNumber)?.int64Value == Int64(now.timeIntervalSince1970) + 3600,
+                   "Senza durata: un'ora")
     }
 
     static func rejectedKeys() throws {
@@ -136,6 +221,12 @@ struct WeatherKitTests {
                    "Ore da 24 ore fa a 12 ore avanti, fuso del Mac: \(query)")
         try expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer TOKEN", "Token nell'intestazione")
         try expect(request.httpMethod == "GET" && !request.httpShouldHandleCookies, "GET senza cookie")
+        try expect(request.cachePolicy == .reloadIgnoringLocalCacheData && request.timeoutInterval == 20,
+                   "Nessuna cache, attesa massima 20 secondi")
+        let later = WeatherKit.request(location: location, token: "TOKEN", now: now.addingTimeInterval(20 * 60), timeZone: rome)
+        let laterItems = URLComponents(url: later.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        try expect(laterItems.first { $0.name == "hourlyStart" }?.value == "2026-12-09T15:00:00Z",
+                   "Alle 16:40 l'ora di partenza resta quella delle 16")
     }
 
     static let sample = """
@@ -165,6 +256,7 @@ struct WeatherKitTests {
         let cases: [(Int, String, WeatherKitError)] = [
             (401, #"{"reason": "NOT_ENABLED"}"#, .notEnabled),
             (401, "", .unauthorized),
+            (403, #"{"reason": "NOT_ENABLED"}"#, .notEnabled),
             (403, "{}", .unauthorized),
             (500, "oops", .httpStatus(500)),
             (200, "not json", .unreadable),
@@ -202,6 +294,18 @@ struct WeatherKitTests {
                    "Orologio tornato indietro: l'ultima riuscita nel futuro non blocca le richieste")
         try expect(!WeatherKit.isDue(now: at(16, 20), lastSuccessAt: at(18, 0), lastAttemptAt: at(16, 16), calendar: calendar),
                    "Orologio tornato indietro: una richiesta per quarto d'ora")
+        try expect(WeatherKit.isDue(now: at(16, 20), lastSuccessAt: nil, lastAttemptAt: at(18, 0), calendar: calendar),
+                   "Orologio tornato indietro: un tentativo nel futuro non blocca le richieste")
+        try expect(!WeatherKit.isDue(now: at(16, 30), lastSuccessAt: at(16, 0), lastAttemptAt: at(16, 0), calendar: calendar),
+                   "Riuscita esattamente all'ora piena: vale per tutta l'ora")
+        // India is 5:30 ahead of UTC: the hour is the local one, not UTC's.
+        var kolkata = Calendar(identifier: .gregorian)
+        kolkata.timeZone = TimeZone(identifier: "Asia/Kolkata")!
+        let local = { (hour: Int, minute: Int) in
+            kolkata.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: hour, minute: minute))!
+        }
+        try expect(!WeatherKit.isDue(now: local(16, 50), lastSuccessAt: local(16, 5), lastAttemptAt: local(16, 5),
+                                     calendar: kolkata), "Fuso con la mezz'ora: stessa ora locale, nessuna richiesta")
     }
 
     static func storedHours() throws {
@@ -244,6 +348,32 @@ struct WeatherKitTests {
         try expect(rows.map { $0.3 } == [hour(0.5), hour(0.5), hour(2.5), hour(2.5)].map(\.timeIntervalSince1970),
                    "Ora della richiesta: dice se il valore è una previsione o arrivato dopo")
         try legacyHistoryGainsWeather()
+        try failedSaveWritesNothing()
+    }
+
+    static func failedSaveWritesNothing() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rollback-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        let store = try HistoryStore(url: url)
+        let location = try unwrap(WeatherKitLocation(latitude: 1, longitude: 2), "Coordinate valide")
+        let good = WeatherHour(start: now, temperature: 1, humidity: 2, cloudCover: nil, windSpeed: nil, precipitation: nil)
+        // NaN is stored as NULL, which the table refuses: the second hour fails after the first was written.
+        let bad = WeatherHour(start: now.addingTimeInterval(3600), temperature: .nan, humidity: 2, cloudCover: nil,
+                              windSpeed: nil, precipitation: nil)
+        do {
+            try store.saveWeatherHours([good, bad], location: location, fetchedAt: now)
+            throw WeatherTestFailure(description: "Ora non valida accettata")
+        } catch is HistoryStore.StoreError {
+            // Expected.
+        }
+        let window = DateInterval(start: now, duration: 7200)
+        let afterFailure = try store.weatherHours(overlapping: window)
+        try expect(afterFailure.isEmpty, "Una richiesta fallita a metà non lascia ore: tutte o nessuna")
+        try store.saveWeatherHours([good], location: location, fetchedAt: now)
+        let afterRetry = try store.weatherHours(overlapping: window)
+        try expect(afterRetry.count == 1, "Dopo l'errore lo storico resta scrivibile")
     }
 
     static func legacyHistoryGainsWeather() throws {
@@ -277,6 +407,11 @@ struct WeatherKitTests {
         let outdoorMonth = WeatherKit.chartDomain(period: .month, end: now, forecast: true)
         try expect(outdoorMonth.lowerBound == HistoryPeriod.month.startDate(relativeTo: now) && outdoorMonth.upperBound == now,
                    "30 giorni: nessuna previsione anche con il meteo")
+        let window = try unwrap(WeatherKit.weatherWindow(period: .day, end: now, isOutdoor: true), "Esterno, 24 ore: ore da leggere")
+        try expect(window.start == outdoorDay.lowerBound && window.end == outdoorDay.upperBound,
+                   "Le ore lette coprono esattamente l'asse con la previsione")
+        try expect(WeatherKit.weatherWindow(period: .day, end: now, isOutdoor: false) == nil, "Interno: nessuna ora")
+        try expect(WeatherKit.weatherWindow(period: .month, end: now, isOutdoor: true) == nil, "30 giorni: nessuna ora")
     }
 
     static func forecastLine() throws {
@@ -288,6 +423,34 @@ struct WeatherKitTests {
         try expect(line.map(\.segment) == [0, 0, 0, 1, 1, 2], "Un'ora mancante interrompe la linea")
         try expect(line.map(\.id) == hours.map(\.start), "Un punto per ora")
         try expect(WeatherKit.line([]).isEmpty, "Nessuna ora, nessuna linea")
+    }
+
+    /// The client through a fake server: answers, transport errors, refused redirects, the token's header.
+    static func clientTransport() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WeatherKitStub.self]
+        let client = WeatherKitClient(configuration: configuration)
+        let location = try unwrap(WeatherKitLocation(latitude: 45.46, longitude: 9.19), "Coordinate valide")
+        let state = WeatherKitStub.state
+        state.reset([.status(200, sample)])
+        let hours = try await client.hours(token: "TOKEN", location: location, now: now, timeZone: rome)
+        try expect(hours.count == 3, "Risposta letta dal client")
+        let sent = state.recorded()
+        try expect(sent.count == 1 && sent[0].value(forHTTPHeaderField: "Authorization") == "Bearer TOKEN"
+                   && sent[0].url?.host == "weatherkit.apple.com", "Token nell'intestazione, solo verso Apple")
+        for (reply, expected) in [(StubState.Reply.transportFailure, WeatherKitError.network),
+                                  (.redirect(toHost: "evil.example"), .httpStatus(302)),
+                                  (.status(401, #"{"reason":"NOT_ENABLED"}"#), .notEnabled)] {
+            state.reset([reply, .status(200, sample)])
+            do {
+                _ = try await client.hours(token: "TOKEN", location: location, now: now, timeZone: rome)
+                throw WeatherTestFailure(description: "Risposta \(reply) accettata")
+            } catch let error as WeatherKitError {
+                try expect(error == expected, "Risposta \(reply): \(error) invece di \(expected)")
+            }
+            try expect(state.recorded().compactMap { $0.url?.host } == ["weatherkit.apple.com"],
+                       "Nessuna richiesta altrove dopo \(reply)")
+        }
     }
 
     static func unwrap<Value>(_ value: Value?, _ message: String) throws -> Value {

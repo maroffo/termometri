@@ -41,6 +41,13 @@ public struct WeatherKitLocation: Codable, Equatable, Sendable {
         }
         self = location
     }
+
+    /// "45,46° N, 9,19° E", with the decimal separator of the locale and O for west, as in Italian.
+    public func formatted(locale: Locale = .current) -> String {
+        let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(2)).locale(locale)
+        return "\(abs(latitude).formatted(number))° \(latitude < 0 ? "S" : "N"), "
+            + "\(abs(longitude).formatted(number))° \(longitude < 0 ? "O" : "E")"
+    }
 }
 
 /// One hour of Apple Weather, in the units of the history: °C, percentages, km/h, mm.
@@ -78,12 +85,12 @@ public enum WeatherKitError: Error, Equatable, LocalizedError {
         case .credentials: return "Inserisci Team ID, Services ID e ID della chiave."
         case .invalidKey: return "Il file non contiene una chiave privata WeatherKit (P-256, file .p8)."
         case .notEnabled:
-            return "Apple dice che WeatherKit non è attivo: nell'App ID spunta WeatherKit nella scheda App Services, non solo in Capabilities."
+            return "Apple dice che WeatherKit non è attivo: nell’App ID spunta WeatherKit nella scheda App Services, non solo in Capabilities."
         case .unauthorized: return "Apple ha rifiutato la richiesta: controlla Team ID, Services ID, ID della chiave e il file .p8."
-        case .httpStatus(let code): return "Apple Meteo ha risposto con errore \(code). Riproverò fra un quarto d'ora."
-        case .unreadable: return "Risposta di Apple Meteo non leggibile. Riproverò fra un quarto d'ora."
-        case .noHours: return "Apple Meteo non ha restituito ore per questa posizione. Riproverò fra un quarto d'ora."
-        case .network: return "Apple Meteo non raggiungibile. Riproverò fra un quarto d'ora."
+        case .httpStatus(let code): return "Apple Meteo ha risposto con errore \(code). Riproverò al prossimo quarto d’ora."
+        case .unreadable: return "Risposta di Apple Meteo non leggibile. Riproverò al prossimo quarto d’ora."
+        case .noHours: return "Apple Meteo non ha restituito ore per questa posizione. Riproverò al prossimo quarto d’ora."
+        case .network: return "Apple Meteo non raggiungibile. Riproverò al prossimo quarto d’ora."
         }
     }
 }
@@ -205,6 +212,13 @@ public enum WeatherKit {
         return period.startDate(relativeTo: end)...end.addingTimeInterval(ahead)
     }
 
+    /// The hours to read for a chart: the whole axis with the forecast, on an outdoor thermometer's 24 hours; nil elsewhere.
+    public static func weatherWindow(period: HistoryPeriod, end: Date, isOutdoor: Bool) -> DateInterval? {
+        guard period == .day, isOutdoor else { return nil }
+        let domain = chartDomain(period: period, end: end, forecast: true)
+        return DateInterval(start: domain.lowerBound, end: domain.upperBound)
+    }
+
     /// The service's line, broken where an hour is missing, as the readings break where a check is missing.
     public static func line(_ hours: [WeatherHour]) -> [WeatherLinePoint] {
         var points: [WeatherLinePoint] = []
@@ -242,8 +256,6 @@ public struct WeatherKitClient: WeatherKitFetching {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
             throw WeatherKitError.network
         }

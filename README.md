@@ -117,6 +117,7 @@ Sui termometri esterni, con Apple Meteo attivo (Impostazioni › **Meteo**), i g
 grigia tratteggiata, e l’asse del tempo continua per 12 ore dopo adesso: una riga verticale
 segna adesso, e oltre la riga la linea è una previsione. Il grafico della batteria segue
 lo stesso asse, così i tre grafici restano allineati. Un’ora mancante interrompe la linea.
+Finché Apple Meteo non ha mandato ore, i grafici restano sulle sole 24 ore.
 Sotto i grafici compaiono il marchio  Weather e il link alle altre fonti dei dati, come
 chiede Apple.
 
@@ -212,10 +213,12 @@ Serve un’iscrizione all’Apple Developer Program, che comprende 500.000 chiam
 condivise da tutte le app dell’iscrizione. Nel sito Apple Developer, sezione Certificates,
 Identifiers & Profiles (servono i ruoli Account Holder o Admin):
 
-1. In **Identifiers** registra un App ID esplicito e, nella scheda **App Services**,
-   spunta WeatherKit: spuntarlo solo in Capabilities fa rispondere Apple con l’errore
+1. In **Identifiers** registra un App ID esplicito (il Bundle ID è libero: non deve
+   coincidere con quello di Termometri) e, nella scheda **App Services**, spunta
+   WeatherKit: spuntarlo solo in Capabilities fa rispondere Apple con l’errore
    NOT_ENABLED.
-2. Sempre in **Identifiers** registra un **Services ID**.
+2. Sempre in **Identifiers** registra un **Services ID**. In Termometri va il suo
+   identificativo (per esempio `com.esempio.termometri.meteo`), non la descrizione.
 3. In **Keys** crea una chiave con WeatherKit e scarica il file `.p8`: si può scaricare
    una volta sola. Annota l’ID della chiave (10 caratteri) e il Team ID, che trovi in
    Membership details.
@@ -223,23 +226,27 @@ Identifiers & Profiles (servono i ruoli Account Holder o Admin):
    **Scegli la chiave .p8…**, poi **Usa la posizione del Mac** e infine **Salva e abilita**.
 
 La chiave privata viene controllata (deve essere una chiave P-256) e salvata nel
-Portachiavi; Termometri non la scrive altrove, e il file `.p8` può tornare dove lo tieni.
+Portachiavi; Termometri non la scrive altrove e dopo l’importazione non legge più il file
+`.p8`. Conservalo comunque in un posto sicuro: Apple non lo fa scaricare una seconda volta
+e **Dimentica la chiave** cancella la copia nel Portachiavi.
 Ogni richiesta porta un token firmato con la chiave, valido un’ora. La posizione viene
 chiesta a Core Location solo quando premi il pulsante, la prima volta con il permesso di
 macOS, e viene arrotondata a due decimali (circa un chilometro) prima di salvarla e di
 inviarla ad Apple, insieme al fuso orario del Mac.
 
-Termometri chiede il meteo all’avvio, poi una volta all’ora, al primo controllo dopo
-l’ora piena: circa 720 chiamate al mese. Dopo un errore riprova al quarto d’ora
+Termometri chiede il meteo all’avvio, se nell’ora in corso non l’ha già ricevuto, poi una
+volta all’ora, al primo controllo dopo l’ora piena (anche al risveglio del Mac): circa 720
+chiamate al mese. Se la posizione cambia mentre una richiesta è in corso, la sua risposta
+viene scartata e parte subito quella per il luogo nuovo. Dopo un errore riprova al quarto d’ora
 successivo. La sezione Meteo mostra l’esito dell’ultima richiesta e l’ora dell’ultimo
 aggiornamento riuscito; l’errore NOT_ENABLED indica dove spuntare WeatherKit.
 **Disattiva** ferma le richieste e conserva la chiave; **Dimentica la chiave** la
 cancella dal Portachiavi e disattiva il meteo.
 
 Ogni ora ricevuta viene salvata nello storico locale con temperatura, umidità,
-nuvolosità, vento, pioggia, la posizione e l’ora della richiesta, così si distingue una
-previsione da un valore scritto dopo quell’ora; una richiesta successiva sostituisce le
-ore che riceve di nuovo. Nota: il contratto dell’Apple Developer Program (allegato 8,
+nuvolosità, vento, pioggia, la posizione e l’ora della richiesta; una richiesta successiva
+sostituisce le ore che riceve di nuovo. Un’ora scritta prima della sua fine era almeno in
+parte una previsione; una scritta dopo è un valore a posteriori. Nota: il contratto dell’Apple Developer Program (allegato 8,
 §1.6) consente di conservare i dati di WeatherKit solo in modo temporaneo; valuta se lo
 storico locale è compatibile con il tuo uso.
 

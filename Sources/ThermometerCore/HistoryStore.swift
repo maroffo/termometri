@@ -180,8 +180,8 @@ public final class HistoryStore {
                     PRIMARY KEY (outlet_id, started_at)
                 ) WITHOUT ROWID
                 """)
-            // One row per hour of Apple Weather; fetched_at tells a forecast (written before its hour) from a value
-            // written after it.
+            // One row per hour of Apple Weather, the latest answer for it. A row whose fetched_at comes before the end
+            // of its hour (hour + 3600) was at least partly a forecast; one written later is a value after the fact.
             try execute("""
                 CREATE TABLE IF NOT EXISTS weather_hours (
                     hour REAL NOT NULL PRIMARY KEY,

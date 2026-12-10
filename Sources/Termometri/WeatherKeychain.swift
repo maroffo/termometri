@@ -18,7 +18,7 @@ enum WeatherKeyError: Error, LocalizedError {
         case .unavailable:
             return "Impossibile leggere la chiave WeatherKit dal Portachiavi. Scegli di nuovo il file .p8."
         case .saveFailed:
-            return "Impossibile salvare la chiave WeatherKit nel Portachiavi. Consenti l'accesso a Termometri e riprova."
+            return "Impossibile salvare la chiave WeatherKit nel Portachiavi. Consenti l’accesso a Termometri e riprova."
         case .deleteFailed:
             return "Impossibile cancellare la chiave WeatherKit dal Portachiavi. Riprova, oppure eliminala da Accesso Portachiavi (servizio \(WeatherKeychain.service))."
         }

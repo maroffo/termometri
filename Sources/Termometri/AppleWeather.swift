@@ -110,6 +110,8 @@ final class AppleWeather: ObservableObject {
             message = "Posizione non valida. Riprova."
             return
         }
+        // A request still running asks for the old place: drop its answer and ask for the new one now.
+        cancelPending()
         configuration.location = location
         persist()
         message = "Posizione salvata."
@@ -217,7 +219,7 @@ final class AppleWeather: ObservableObject {
                 if error == .notEnabled || error == .unauthorized { token = nil }
                 message = error.localizedDescription
             case is HistoryStore.StoreError:
-                message = "Storico non disponibile: le ore di Apple Meteo non sono state salvate. Riproverò fra un quarto d'ora."
+                message = "Storico non disponibile: le ore di Apple Meteo non sono state salvate. Riproverò al prossimo quarto d’ora."
             default:
                 message = WeatherKitError.network.localizedDescription
             }

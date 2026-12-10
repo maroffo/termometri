@@ -22,7 +22,7 @@ struct WeatherKitView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Mostra temperatura e umidità di Apple Meteo nei grafici delle 24 ore dei termometri esterni, con la previsione delle 12 ore successive, e le salva ogni ora nello storico insieme a nuvolosità, vento e pioggia.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("Serve un'iscrizione all'Apple Developer Program: un App ID con WeatherKit spuntato in App Services, un Services ID e una chiave con WeatherKit (file .p8).")
+            Text("Serve un’iscrizione all’Apple Developer Program: un App ID con WeatherKit spuntato in App Services, un Services ID e una chiave con WeatherKit (file .p8).")
                 .font(.callout).foregroundStyle(.secondary)
             TextField("Team ID", text: $teamID).textFieldStyle(.roundedBorder)
             TextField("Services ID", text: $serviceID).textFieldStyle(.roundedBorder)
@@ -70,12 +70,7 @@ struct WeatherKitView: View {
         }
     }
 
-    private var position: String {
-        guard let location = weather.configuration.location else { return "Nessuna posizione" }
-        let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(2))
-        return "\(abs(location.latitude).formatted(number))° \(location.latitude < 0 ? "S" : "N"), "
-            + "\(abs(location.longitude).formatted(number))° \(location.longitude < 0 ? "O" : "E")"
-    }
+    private var position: String { weather.configuration.location?.formatted() ?? "Nessuna posizione" }
 
     private func chooseKey() {
         let panel = NSOpenPanel()
