@@ -157,6 +157,20 @@ public struct LightReading: Equatable, Sendable {
         self.timestamp = timestamp
         self.lux = lux
     }
+
+    /// Readings in time order, split where at least one quarter hour is missing (a night, the lid closed, a failed read),
+    /// so a chart never draws light that was not measured. Reads drift by up to a minute inside their quarter.
+    public static func runs(_ readings: [LightReading], gap: TimeInterval = 20 * 60) -> [[LightReading]] {
+        var runs: [[LightReading]] = []
+        for reading in readings {
+            if let last = runs.last?.last, reading.timestamp.timeIntervalSince(last.timestamp) <= gap {
+                runs[runs.count - 1].append(reading)
+            } else {
+                runs.append([reading])
+            }
+        }
+        return runs
+    }
 }
 
 public final class HistoryStore {
@@ -222,9 +236,17 @@ public final class HistoryStore {
                     uv_index REAL
                 ) WITHOUT ROWID
                 """)
-            // Tables made before the UV index get the column; their hours keep it empty.
-            if try !columns(of: "weather_hours").contains("uv_index") {
-                try execute("ALTER TABLE weather_hours ADD COLUMN uv_index REAL")
+            // Tables made before the UV index get the column; their hours keep it empty. Look and add under one write lock,
+            // so a second process opening the history at the same moment waits and then finds the column.
+            try execute("BEGIN IMMEDIATE")
+            do {
+                if try !columns(of: "weather_hours").contains("uv_index") {
+                    try execute("ALTER TABLE weather_hours ADD COLUMN uv_index REAL")
+                }
+                try execute("COMMIT")
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
             }
             // One row per stay near the Mac. last_seen moves every minute while the user is near, so a stay that a crash
             // or a power cut leaves open can still end close to the truth.

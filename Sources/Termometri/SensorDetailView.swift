@@ -1,5 +1,5 @@
 // ABOUTME: A thermometer's window: name, indoor or outdoor placement, current reading and the history charts
-// ABOUTME: Shared online or heater rule; outdoor ones show Apple Weather, the Mac's room its stays and light
+// ABOUTME: Sharing and heater rule; Apple Weather on outdoor ones, stays near the Mac and light on the heater's one
 import AppKit
 import Charts
 import Combine
@@ -182,8 +182,10 @@ private struct SensorDetailView: View {
         .onReceive(monitor.heater.$sessionsRevision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
-        // So is the headline, when the rule moves to or away from this thermometer.
-        .onReceive(monitor.heater.$configuration.map { $0.isEnabled ? $0.sensorID : nil }.removeDuplicates().dropFirst()) { _ in
+        // So is the headline, when the rule moves to or away from this thermometer, and the Mac's room with the choice.
+        // @Published announces the change before storing it: the reload runs once it is stored.
+        .onReceive(monitor.heater.$configuration.map { [$0.isEnabled ? $0.sensorID : nil, $0.sensorID] }.removeDuplicates()
+            .dropFirst().receive(on: DispatchQueue.main)) { _ in
             if period == .day { reloadHistory() }
         }
     }
@@ -450,7 +452,8 @@ private struct HistoryChart: View {
 
     /// Light enough that the lines and points stay readable on top of it.
     static let heaterTint = Color.orange.opacity(0.14)
-    static let presenceTint = Color.blue.opacity(0.45)
+    /// A hue no line uses: the humidity line is blue.
+    static let presenceTint = Color.purple.opacity(0.45)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -617,11 +620,21 @@ private struct LightChart: View {
             Text(status).font(.caption).foregroundStyle(.secondary)
             if !readings.isEmpty {
                 Chart {
-                    ForEach(readings, id: \.timestamp) { reading in
-                        AreaMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux))
-                            .foregroundStyle(Color.yellow.opacity(0.25))
-                        LineMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux))
-                            .foregroundStyle(Color.yellow)
+                    // One line per run of readings: nights and missed quarters stay empty, a lone reading is a dot.
+                    ForEach(Array(LightReading.runs(readings).enumerated()), id: \.offset) { index, run in
+                        if run.count == 1, let reading = run.first {
+                            PointMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux))
+                                .foregroundStyle(Color.yellow).symbolSize(16)
+                        } else {
+                            ForEach(run, id: \.timestamp) { reading in
+                                AreaMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux),
+                                         series: .value("Tratto", "luce \(index)"))
+                                    .foregroundStyle(Color.yellow.opacity(0.25))
+                                LineMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux),
+                                         series: .value("Tratto", "luce \(index)"))
+                                    .foregroundStyle(Color.yellow)
+                            }
+                        }
                     }
                 }
                 .chartXScale(domain: domain)
@@ -650,7 +663,7 @@ private struct LightChart: View {
         case .night:
             return "Di notte la luce non si misura: riprende all’alba."
         case .noLocation:
-            return "Per sapere quando è giorno serve la posizione di Apple Weather: impostala nel meteo."
+            return "Per sapere quando è giorno serve una posizione: in Impostazioni › Meteo premi Usa la posizione del Mac (non serve la chiave)."
         case .lidClosed:
             return "Coperchio del Mac chiuso: il sensore è coperto, nessuna lettura."
         case .unavailable:

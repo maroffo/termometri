@@ -13,9 +13,10 @@ LYWSD03MMC e mostra le misure nella barra dei menu.
   termometri esterni (WeatherKit, opzionale).
 - Collegamento a un hub IKEA DIRIGERA e regola che accende e spegne il termoventilatore
   secondo un termometro.
+- Permanenze vicino al Mac e luce della stanza (sensore dei MacBook) nello storico.
 
 L’interfaccia è in italiano. L’app usa SwiftUI, Swift Charts, Core Bluetooth,
-Core Location, CryptoKit e SQLite di macOS, senza dipendenze esterne.
+Core Location, CryptoKit, IOKit e SQLite di macOS, senza dipendenze esterne.
 
 ## Requisiti
 
@@ -117,9 +118,9 @@ oraria: vale per un’accensione rimasta aperta nello storico e per una chiusa s
 risveglio del Mac, dopo uno spegnimento non riuscito prima dello stop.
 
 Il termometro scelto per il termoventilatore, anche con la regola spenta, è quello della
-stanza del Mac: nei suoi grafici delle 24 ore di temperatura e umidità una striscia blu in
-basso segna quando eri vicino al Mac, e sotto la temperatura compare la luce misurata dal
-Mac nella stanza (vedi **Presenza e luce**).
+stanza del Mac: nei suoi grafici delle 24 ore di temperatura e umidità una striscia viola
+in basso segna quando eri vicino al Mac, e sotto la temperatura compare la luce misurata
+dal Mac nella stanza (vedi **Presenza e luce**).
 
 Sui termometri esterni, con Apple Meteo attivo (Impostazioni › **Meteo**), i grafici delle
 24 ore di temperatura e umidità mostrano anche i valori orari di Apple Meteo, come linea
@@ -456,19 +457,30 @@ Termometri salva nello storico quando sei vicino al Mac e quanta luce c’è nel
 per capire col tempo quanto scaldano le persone e il sole.
 
 La presenza è quella della sezione **Presenza**: per ogni permanenza vicino al Mac
-restano l’inizio e l’ultimo momento in cui un dispositivo scelto era vicino, che diventa
-la fine quando arriva l’assenza (il ritardo non viene contato). Senza dispositivi scelti
-non si salva nulla. Se il Mac si spegne di colpo o l’app si chiude in modo anomalo, la
-permanenza rimasta aperta finisce all’ultimo momento registrato, aggiornato ogni minuto.
+restano l’inizio, cioè quando risulti vicino (fino a un minuto dopo il tuo arrivo), e
+l’ultimo momento in cui un dispositivo scelto era vicino, che diventa la fine quando
+arriva l’assenza (il ritardo non viene contato). Senza dispositivi scelti non si salvano
+permanenze; la luce sì. Se il Mac si spegne di colpo o l’app si chiude in modo anomalo,
+la permanenza rimasta aperta finisce all’ultimo momento registrato, aggiornato ogni
+minuto. Lo stop del Mac interrompe la permanenza: se al risveglio sei vicino ne comincia
+una nuova.
 
 La luce viene dal sensore di luminosità dei MacBook, in lux, ogni 15 minuti dall’alba
-al tramonto; alba e tramonto si calcolano dalla posizione impostata per Apple Meteo, che
-quindi serve anche con il meteo disattivato. Il sensore misura la luce dove si trova il
-Mac, lampade comprese, e funziona anche a schermo spento; con il coperchio chiuso è
-coperto e non si legge. macOS fornisce il valore vero solo attraverso una funzione di
+al tramonto; alba e tramonto si calcolano dalla posizione di Apple Meteo, che serve anche
+con il meteo disattivato: basta premere **Usa la posizione del Mac** in Impostazioni ›
+**Meteo**, senza chiave né iscrizione. Il sensore misura la luce dove si trova il Mac,
+lampade comprese, anche a schermo spento; con il coperchio chiuso è coperto e non si
+legge. Come le altre misure, presenza e luce si registrano solo a Mac acceso (non in
+stop) e con l’app aperta. macOS fornisce il valore vero solo attraverso una funzione di
 IOKit non documentata da Apple, cercata per nome: se un aggiornamento la toglie o la
 cambia, Termometri smette di salvare la luce e lo dice sotto il grafico, e il resto
 continua a funzionare. Su un Mac senza sensore la luce non si salva.
+
+Permanenze e luce non appartengono a un termometro: si vedono nel dettaglio del
+termometro scelto in Impostazioni › **Termoventilatore**, che richiede il DIRIGERA
+abbinato e una presa. Senza, vengono salvate lo stesso ma nessun grafico le mostra, e
+neanche la riga sullo stato del sensore; scegliendo un altro termometro si spostano con
+la scelta.
 
 ## Dati locali
 

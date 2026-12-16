@@ -132,32 +132,33 @@ struct ThermometerCoreTests {
         try expect(sensor.displayName == "LYWSD03MMC", "Nome originale ripristinato dal campo vuoto")
     }
 
-    /// Reference values from an independent astronomy library (astral), for three latitudes and seasons.
+    /// Reference values from an independent astronomy library (astral, without refraction like `elevation`), for three
+    /// latitudes and seasons.
     static func sunPosition() throws {
         func utc(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
         let cases: [(String, Double, Double, String, Double)] = [
-            ("Roma", 41.9028, 12.4964, "2026-12-16T11:00:00Z", 24.796),
-            ("Roma", 41.9028, 12.4964, "2026-06-21T10:00:00Z", 66.25),
-            ("Roma", 41.9028, 12.4964, "2026-03-20T06:00:00Z", 7.899),
-            ("Oslo", 59.9139, 10.7522, "2026-12-16T11:00:00Z", 6.849),
-            ("Oslo", 59.9139, 10.7522, "2026-03-20T06:00:00Z", 4.491),
-            ("Sydney", -33.8688, 151.2093, "2026-03-20T06:00:00Z", 25.178),
-            ("Sydney", -33.8688, 151.2093, "2026-06-21T10:00:00Z", -37.673),
+            ("Roma", 41.9028, 12.4964, "2026-12-16T11:00:00Z", 24.761),
+            ("Roma", 41.9028, 12.4964, "2026-06-21T10:00:00Z", 66.243),
+            ("Roma", 41.9028, 12.4964, "2026-03-20T06:00:00Z", 7.788),
+            ("Oslo", 59.9139, 10.7522, "2026-12-16T11:00:00Z", 6.723),
+            ("Oslo", 59.9139, 10.7522, "2026-03-20T06:00:00Z", 4.313),
+            ("Sydney", -33.8688, 151.2093, "2026-03-20T06:00:00Z", 25.144),
+            ("Sydney", -33.8688, 151.2093, "2026-06-21T10:00:00Z", -37.681),
         ]
         for (name, latitude, longitude, time, expected) in cases {
             let elevation = SunPosition.elevation(at: utc(time), latitude: latitude, longitude: longitude)
-            try expect(abs(elevation - expected) < 0.25, "Altezza del sole a \(name) alle \(time): \(elevation), attesa \(expected)")
+            try expect(abs(elevation - expected) < 0.003, "Altezza del sole a \(name) alle \(time): \(elevation), attesa \(expected)")
         }
         // Sunrise and sunset as almanacs give them: Rome 06:31:33 and 15:39:37 UTC on 16 December 2026.
         let rome = (latitude: 41.9028, longitude: 12.4964)
-        try expect(!SunPosition.isUp(at: utc("2026-12-16T06:29:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Due minuti prima dell'alba il sole non è sorto")
-        try expect(SunPosition.isUp(at: utc("2026-12-16T06:33:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Due minuti dopo l'alba il sole è sorto")
-        try expect(SunPosition.isUp(at: utc("2026-12-16T15:37:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Due minuti prima del tramonto il sole è ancora su")
-        try expect(!SunPosition.isUp(at: utc("2026-12-16T15:41:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Due minuti dopo il tramonto il sole è tramontato")
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T06:30:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Un minuto prima dell'alba il sole non è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T06:32:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Un minuto dopo l'alba il sole è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T15:38:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Un minuto prima del tramonto il sole è ancora su")
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T15:40:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Un minuto dopo il tramonto il sole è tramontato")
         // Polar night: in Tromsø the sun stays below the horizon all day in mid December.
         for hour in stride(from: 0, through: 23, by: 1) {
             let time = utc(String(format: "2026-12-16T%02d:00:00Z", hour))
@@ -191,6 +192,18 @@ struct ThermometerCoreTests {
             intervals = try store.presenceIntervals(overlapping: window)
             try expect(intervals == [PresenceInterval(start: start, lastSeen: end, end: end)],
                        "Permanenza chiusa una volta sola, alla fine data")
+            // Opening a closed stay again changes nothing: it is not reopened, its sighting and end stay.
+            try store.openPresence(at: start)
+            intervals = try store.presenceIntervals(overlapping: window)
+            try expect(intervals == [PresenceInterval(start: start, lastSeen: end, end: end)], "Una permanenza chiusa non si riapre")
+
+            // A close dated before the last sighting, after the clock went back, keeps the sighting.
+            let early = start.addingTimeInterval(20 * 3_600)
+            try store.openPresence(at: early)
+            try store.touchPresence(startedAt: early, lastSeen: early.addingTimeInterval(600))
+            try store.closePresence(startedAt: early, at: early.addingTimeInterval(300))
+            let clockBack = try store.presenceIntervals(overlapping: DateInterval(start: early, duration: 3_600))
+            try expect(clockBack.first?.lastSeen == early.addingTimeInterval(600), "L'ultimo momento visto non torna indietro")
 
             // An interval left open by a crash closes at its last sighting when the app starts again.
             let second = start.addingTimeInterval(3 * 3_600)
@@ -234,6 +247,14 @@ struct ThermometerCoreTests {
                        "Letture della luce in ordine, estremi inclusi, l'ultima per quarto")
             let inside = try store.lightReadings(in: DateInterval(start: start.addingTimeInterval(1), duration: 900))
             try expect(inside.map(\.lux) == [310], "Solo le letture nell'intervallo")
+
+            // The chart draws one line per run: a night or a missed quarter breaks it.
+            let day = { (quarters: Double, lux: Double) in LightReading(timestamp: start.addingTimeInterval(quarters * 900), lux: lux) }
+            let readings = [day(0, 10), day(1, 20), day(2.05, 30), day(20, 40), day(22, 50), day(23, 60)]
+            let runs = LightReading.runs(readings)
+            try expect(runs.map { $0.map(\.lux) } == [[10, 20, 30], [40], [50, 60]],
+                       "Letture divise dove manca almeno un quarto d'ora: \(runs.map { $0.map(\.lux) })")
+            try expect(LightReading.runs([]).isEmpty, "Nessuna lettura, nessuna linea")
         }
     }
 

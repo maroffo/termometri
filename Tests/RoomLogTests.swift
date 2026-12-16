@@ -1,6 +1,8 @@
 // ABOUTME: Tests for the room log: stays near the Mac and daytime light readings written to the history
 // ABOUTME: No Bluetooth, light sensor or location service: presence, sensor and clock are fakes, the history a temp file
+import AppKit
 import Foundation
+import SQLite3
 import ThermometerCore
 
 private struct RoomLogTestFailure: Error, CustomStringConvertible {
@@ -50,6 +52,18 @@ private final class Rig {
         try store?.lightReadings(in: DateInterval(start: .distantPast, end: .distantFuture)) ?? []
     }
 
+    /// Renames a table away through a second connection, so the log's writes to it fail until `restore`.
+    func hide(_ table: String) throws { try execute("ALTER TABLE \(table) RENAME TO hidden_\(table)") }
+    func restore(_ table: String) throws { try execute("ALTER TABLE hidden_\(table) RENAME TO \(table)") }
+
+    private func execute(_ sql: String) throws {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard sqlite3_open(url.path, &database) == SQLITE_OK, sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+            throw RoomLogTestFailure(description: "SQL di prova non riuscito: \(sql)")
+        }
+    }
+
     func removeFiles() {
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
     }
@@ -70,12 +84,20 @@ struct RoomLogTests {
             try quitClosesTheStay()
             try noDevicesNoStays()
             try missingStoreRetries()
+            try powerOffKeepsTheStay()
+            try sleepBreaksTheStay()
+            try sleepWithAbsenceEndsAtLastSighting()
+            try deselectEndsAtLastSighting()
+            try clockBackKeepsTheLastSighting()
+            try failedWritesAreRetried()
+            try stopNotifications()
             try await lightOncePerQuarterByDay()
             try await noLightAtNight()
             try await noLightWithoutLocation()
             try await sensorProblemsWaitForTheNextQuarter()
             try await lightWithoutStore()
-            print("11 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
+            try await failedLightWrite()
+            print("20 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
         } catch {
             fputs("Test del registro della stanza fallito: \(error)\n", stderr)
             exit(1)
@@ -89,8 +111,10 @@ struct RoomLogTests {
         let log = rig.makeLog()
         log.start()
         rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        let beforeArrival = log.revision
         log.presenceChanged()
         try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(0), end: nil)], "Permanenza aperta all'arrivo")
+        try check(log.revision > beforeArrival, "Il grafico sa che è cominciata una permanenza")
         let revision = log.revision
         rig.now = at(60)
         rig.presence.lastNear = at(58)
@@ -191,14 +215,181 @@ struct RoomLogTests {
                   "Senza storico niente si perde: la permanenza si apre al primo giro utile")
     }
 
+    /// A logout or shutdown can be cancelled: the stay must survive the notice and end at its real last sighting.
+    @MainActor
+    static func powerOffKeepsTheStay() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(100)
+        rig.presence.lastNear = at(100)
+        log.powerOffRequested()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(100), end: nil)],
+                  "All'avviso di spegnimento la permanenza resta aperta con l'ultimo momento visto")
+        // Shutdown cancelled: the user stays an hour, then leaves.
+        for minute in 1...60 {
+            rig.now = at(100 + Double(minute) * 60)
+            rig.presence.lastNear = rig.now
+            log.syncPresence()
+        }
+        rig.presence = .init(isPresent: false, since: at(3_700 + 600), lastNear: at(3_700))
+        rig.now = at(3_700 + 600)
+        log.presenceChanged()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(3_700), end: at(3_700))],
+                  "Dopo uno spegnimento annullato la permanenza arriva all'ultimo momento visto: \(try rig.stays())")
+    }
+
+    /// The Mac slept an hour and the device was heard again before the first look: the tracker still holds the old start.
+    @MainActor
+    static func sleepBreaksTheStay() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        rig.now = at(3_660)
+        rig.presence.lastNear = at(3_655)
+        log.syncPresence()
+        rig.now = at(3_720)
+        rig.presence.lastNear = at(3_720)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(0), lastSeen: at(60), end: at(60)),
+                            PresenceInterval(start: at(3_660), lastSeen: at(3_720), end: nil)],
+                  "Il sonno del Mac interrompe la permanenza; la nuova comincia al risveglio: \(stays)")
+    }
+
+    @MainActor
+    static func sleepWithAbsenceEndsAtLastSighting() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        // Woken an hour later with nobody near: the tracker turns absent at the first look.
+        rig.now = at(3_660)
+        rig.presence = .init(isPresent: false, since: at(660), lastNear: at(60))
+        log.presenceChanged()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(60), end: at(60))],
+                  "Dopo il sonno senza nessuno vicino la permanenza finisce all'ultimo momento visto")
+    }
+
+    @MainActor
+    static func deselectEndsAtLastSighting() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(120)
+        rig.presence.lastNear = at(120)
+        log.syncPresence()
+        // The device is removed from the choice: the tracker forgets the start and the last sighting.
+        rig.now = at(600)
+        rig.presence = .init(isPresent: false, since: nil, lastNear: nil)
+        log.presenceChanged()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(120), end: at(120))],
+                  "Togliendo il dispositivo la permanenza finisce all'ultimo momento visto")
+    }
+
+    @MainActor
+    static func clockBackKeepsTheLastSighting() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(240)
+        rig.presence.lastNear = at(240)
+        log.syncPresence()
+        // The clock went back: the absence reports an earlier sighting than the one already written.
+        rig.now = at(480)
+        rig.presence = .init(isPresent: false, since: at(480), lastNear: at(100))
+        log.presenceChanged()
+        try check(try rig.stays().first?.end == at(240), "La fine non torna prima dell'ultimo momento già scritto")
+    }
+
+    @MainActor
+    static func failedWritesAreRetried() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        // The arrival cannot be written: the next look writes it, with its real start.
+        try rig.hide("presence_intervals")
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        try rig.restore("presence_intervals")
+        try check(try rig.stays().isEmpty, "Arrivo non scritto")
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(60), end: nil)], "Arrivo scritto al giro dopo")
+        // A sighting that cannot be written is written at the next look, even with no newer one.
+        try rig.hide("presence_intervals")
+        rig.now = at(120)
+        rig.presence.lastNear = at(120)
+        log.syncPresence()
+        try rig.restore("presence_intervals")
+        rig.now = at(180)
+        log.syncPresence()
+        try check(try rig.stays().first?.lastSeen == at(120), "Ultimo momento visto scritto al giro dopo")
+        // The absence cannot be written: the next look closes the stay at the same sighting.
+        try rig.hide("presence_intervals")
+        rig.now = at(900)
+        rig.presence = .init(isPresent: false, since: at(720), lastNear: at(120))
+        log.presenceChanged()
+        try rig.restore("presence_intervals")
+        rig.now = at(960)
+        log.syncPresence()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(120), end: at(120))],
+                  "Fine scritta al giro dopo: \(try rig.stays())")
+    }
+
+    /// After start(), a logout or shutdown notice keeps the stay open with its last sighting; the app's quit ends it.
+    @MainActor
+    static func stopNotifications() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(50)
+        rig.presence.lastNear = at(50)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willPowerOffNotification, object: nil)
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(50), end: nil)],
+                  "Avviso di spegnimento: permanenza aperta, ultimo momento scritto")
+        rig.now = at(70)
+        rig.presence.lastNear = at(70)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(70), end: at(70))],
+                  "Uscita dall'app: permanenza chiusa all'ultimo momento visto")
+    }
+
     @MainActor
     static func lightOncePerQuarterByDay() async throws {
         let rig = try Rig(now: at(30))
         defer { rig.removeFiles() }
         let log = rig.makeLog()
         log.start()
+        let before = log.revision
         await log.readLightIfDue()
         try check(try rig.light() == [LightReading(timestamp: at(30), lux: 250)], "Una lettura a mezzogiorno")
+        try check(log.revision > before, "Il grafico sa che c'è una lettura nuova")
         try check(log.lightStatus == .recorded(at(30)), "Stato: registrata")
         // Later in the same quarter: no second read.
         rig.now = at(600)
@@ -231,6 +422,11 @@ struct RoomLogTests {
         log.start()
         await log.readLightIfDue()
         try check(rig.reads == 0 && log.lightStatus == .noLocation, "Senza posizione non si sa quando è giorno")
+        // The position arrives a minute later: the reading does not wait for the next quarter.
+        rig.location = WeatherKitLocation(latitude: 41.9, longitude: 12.5)
+        rig.now = at(60)
+        await log.readLightIfDue()
+        try check(rig.reads == 1 && log.lightStatus == .recorded(at(60)), "Con la posizione si legge subito")
     }
 
     @MainActor
@@ -253,6 +449,19 @@ struct RoomLogTests {
         rig.answer = .lux(80)
         await log.readLightIfDue()
         try check(log.lightStatus == .recorded(at(1_800)) && (try rig.light()).count == 1, "Il sensore torna: lettura salvata")
+    }
+
+    @MainActor
+    static func failedLightWrite() async throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        try rig.hide("light_readings")
+        await log.readLightIfDue()
+        try rig.restore("light_readings")
+        try check(log.lightStatus == .storageFailed && (try rig.light()).isEmpty,
+                  "Una lettura che non si salva è un problema dello storico, non del sensore")
     }
 
     @MainActor
