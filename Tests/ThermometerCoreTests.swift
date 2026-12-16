@@ -182,19 +182,22 @@ struct ThermometerCoreTests {
             var intervals = try store.presenceIntervals(overlapping: window)
             try expect(intervals == [PresenceInterval(start: start, lastSeen: start, end: nil)], "Permanenza aperta")
 
-            try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(60))
+            let touched = try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(60))
             try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(120))
             // A late, older sighting never moves the last one back.
-            try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(90))
+            let movedBack = try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(90))
+            let sameAgain = try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(120))
+            try expect(touched && !movedBack && !sameAgain, "Un avvistamento più vecchio o uguale non cambia nulla e lo dice")
             intervals = try store.presenceIntervals(overlapping: window)
             try expect(intervals.first?.lastSeen == start.addingTimeInterval(120) && intervals.first?.end == nil,
                        "Ultimo momento visto aggiornato, permanenza ancora aperta")
 
             let end = start.addingTimeInterval(45 * 60)
-            try store.closePresence(startedAt: start, at: end)
-            // A second close keeps the first end, and a sighting after the close is ignored.
-            try store.closePresence(startedAt: start, at: end.addingTimeInterval(600))
-            try store.touchPresence(startedAt: start, lastSeen: end.addingTimeInterval(900))
+            let firstClose = try store.closePresence(startedAt: start, at: end)
+            // A second close keeps the first end, and a sighting after the close is ignored; both say so.
+            let secondClose = try store.closePresence(startedAt: start, at: end.addingTimeInterval(600))
+            let touchedAfter = try store.touchPresence(startedAt: start, lastSeen: end.addingTimeInterval(900))
+            try expect(firstClose && !secondClose && !touchedAfter, "Chiusura e avvistamenti dicono se hanno cambiato la riga")
             intervals = try store.presenceIntervals(overlapping: window)
             try expect(intervals == [PresenceInterval(start: start, lastSeen: end, end: end)],
                        "Permanenza chiusa una volta sola, alla fine data")

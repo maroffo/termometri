@@ -379,6 +379,8 @@ struct WeatherKitTests {
         try legacyHistoryGainsWeather()
         try legacyWeatherGainsUVIndex()
         try concurrentUVIndexMigration()
+        try currentHistoryOpensWhileAnotherWrites()
+        try failedMigrationLeavesNoLock()
         try failedSaveWritesNothing()
     }
 
@@ -475,8 +477,10 @@ struct WeatherKitTests {
         try expect(sqlite3_exec(other, "BEGIN IMMEDIATE; ALTER TABLE weather_hours ADD COLUMN uv_index REAL", nil, nil, nil)
                    == SQLITE_OK, "L'altro processo aggiunge la colonna senza ancora confermare")
         let opened = DispatchSemaphore(value: 0)
+        let opening = DispatchSemaphore(value: 0)
         let outcome = OpenOutcome()
         DispatchQueue.global().async {
+            opening.signal()
             do {
                 _ = try HistoryStore(url: url)
                 outcome.set(nil)
@@ -485,6 +489,8 @@ struct WeatherKitTests {
             }
             opened.signal()
         }
+        // The commit comes well after the open started, and well inside its one-second wait.
+        opening.wait()
         Thread.sleep(forTimeInterval: 0.2)
         try expect(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK, "L'altro processo conferma")
         opened.wait()
@@ -494,6 +500,48 @@ struct WeatherKitTests {
                                       -1, &statement, nil) == SQLITE_OK, "Lettura delle colonne")
         defer { sqlite3_finalize(statement) }
         try expect(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1, "Una sola colonna uv_index")
+    }
+
+    /// A history with the column opens at once while another connection writes: only a missing column takes the lock.
+    static func currentHistoryOpensWhileAnotherWrites() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("busy-uv-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        do { _ = try HistoryStore(url: url) }
+        var other: OpaquePointer?
+        try expect(sqlite3_open(url.path, &other) == SQLITE_OK, "Seconda connessione")
+        defer { sqlite3_close(other) }
+        try expect(sqlite3_exec(other, "BEGIN IMMEDIATE; INSERT INTO light_readings VALUES (1, 2)", nil, nil, nil) == SQLITE_OK,
+                   "L'altra connessione scrive senza confermare")
+        do {
+            _ = try HistoryStore(url: url)
+        } catch {
+            throw WeatherTestFailure(description: "Uno storico aggiornato deve aprirsi anche mentre un altro scrive: \(error)")
+        }
+        try expect(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK, "L'altra connessione conferma")
+    }
+
+    /// A migration that fails stops the opening and leaves no lock behind: the next writer goes ahead at once.
+    static func failedMigrationLeavesNoLock() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("view-uv-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        var other: OpaquePointer?
+        try expect(sqlite3_open(url.path, &other) == SQLITE_OK, "Storico preparato")
+        defer { sqlite3_close(other) }
+        // A view takes the table's place: a column cannot be added to it.
+        try expect(sqlite3_exec(other, "PRAGMA journal_mode = WAL; CREATE VIEW weather_hours AS SELECT 1 AS hour", nil, nil, nil)
+                   == SQLITE_OK, "Vista al posto della tabella meteo")
+        do {
+            _ = try HistoryStore(url: url)
+            throw WeatherTestFailure(description: "Migrazione impossibile accettata")
+        } catch is HistoryStore.StoreError {
+            // Expected.
+        }
+        sqlite3_busy_timeout(other, 0)
+        try expect(sqlite3_exec(other, "BEGIN IMMEDIATE; COMMIT", nil, nil, nil) == SQLITE_OK, "Nessun blocco rimasto")
     }
 
     static func chartDomain() throws {

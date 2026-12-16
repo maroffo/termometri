@@ -60,10 +60,7 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         calendar: .autoupdatingCurrent
     ))
     private(set) lazy var roomLog = RoomLog(environment: RoomLog.Environment(
-        presence: { [unowned self] in
-            RoomLog.Presence(isPresent: self.presence.state.isPresent, since: self.presence.state.since,
-                             lastNear: self.presence.lastNear)
-        },
+        presence: { [unowned self] in RoomLog.Presence(self.presence.state, lastNear: self.presence.lastNear) },
         readLight: { await AmbientLight.read() },
         location: { [unowned self] in self.weather.configuration.location },
         store: { [unowned self] in self.historyStore },

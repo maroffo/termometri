@@ -12,6 +12,16 @@ final class RoomLog: ObservableObject {
         var isPresent: Bool
         var since: Date?
         var lastNear: Date?
+
+        init(isPresent: Bool, since: Date?, lastNear: Date?) {
+            self.isPresent = isPresent
+            self.since = since
+            self.lastNear = lastNear
+        }
+
+        init(_ state: PresenceState, lastNear: Date?) {
+            self.init(isPresent: state.isPresent, since: state.since, lastNear: lastNear)
+        }
     }
 
     /// What the Mac's light sensor answered.
@@ -21,7 +31,7 @@ final class RoomLog: ObservableObject {
         case unavailable
     }
 
-    /// Why the light is or is not being recorded, for the line under its chart.
+    /// Why the light is or is not being recorded, for the status line of its chart.
     enum LightStatus: Equatable {
         case waiting
         case recorded(Date)
@@ -54,7 +64,7 @@ final class RoomLog: ObservableObject {
     private let environment: Environment
     private let logger = Logger(subsystem: "local.max.Termometri", category: "RoomLog")
     private var isRunning = false
-    private var timer: Timer?
+    private(set) var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     /// The stay written as open in the history: its start, the presence check's start it belongs to (they differ after a
     /// gap) and the last sighting written for it.
@@ -62,6 +72,8 @@ final class RoomLog: ObservableObject {
     private var lastLook: Date?
     /// The last gap between two looks: a stay the presence check carried across it starts again at its end.
     private var gap: (from: Date, to: Date)?
+    /// The last sighting of the stay a gap ended: a new one needs a sighting after it.
+    private var carriedEnd: Date?
     private var lightQuarter: Date?
     private var isReadingLight = false
 
@@ -69,8 +81,8 @@ final class RoomLog: ObservableObject {
         self.environment = environment
     }
 
-    /// Ends the stays a crash left open, then looks every minute. The stay in progress ends when the app quits; a logout or
-    /// shutdown notice, which can still be cancelled, only writes its last sighting.
+    /// Ends the stays a crash left open, then looks every minute. The stay in progress ends when the app quits; a sleep,
+    /// logout or shutdown notice, which can still be cancelled, only writes its last sighting.
     func start() {
         guard !isRunning else { return }
         isRunning = true
@@ -84,10 +96,13 @@ final class RoomLog: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        let workspace = NSWorkspace.shared.notificationCenter
         observers = [
-            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil,
-                                                              queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.powerOffRequested() }
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveLastSighting() }
+            },
+            workspace.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveLastSighting() }
             },
             NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                    queue: .main) { [weak self] _ in
@@ -95,9 +110,6 @@ final class RoomLog: ObservableObject {
             }
         ]
     }
-
-    /// The minute timer's interval once started.
-    var tickInterval: TimeInterval? { timer?.timeInterval }
 
     /// The presence check changed: an arrival opens a stay, an absence closes it.
     func presenceChanged() {
@@ -112,6 +124,7 @@ final class RoomLog: ObservableObject {
     /// Brings the history in line with the presence check. Whatever fails is tried again at the next look.
     func syncPresence() {
         let now = environment.now()
+        let previousLook = lastLook
         if let lastLook, now.timeIntervalSince(lastLook) > Self.longestGap { gap = (lastLook, now) }
         lastLook = now
         let presence = environment.presence()
@@ -125,22 +138,21 @@ final class RoomLog: ObservableObject {
                     // Absent: the stay ended at the last sighting. Carried across a gap or already in a later stay: at the
                     // last one written. Never before it, even if the clock went back.
                     let end = presence.isPresent ? stay.lastSeen : max(presence.lastNear ?? stay.lastSeen, stay.lastSeen)
-                    try store.closePresence(startedAt: stay.start, at: end)
+                    if try !store.closePresence(startedAt: stay.start, at: end) { reportDrift() }
                     openStay = nil
+                    if carried { carriedEnd = stay.lastSeen }
                     revision += 1
                 }
             }
-            if presence.isPresent, openStay == nil, let since = presence.since {
-                // A start from before the gap was carried across it; one inside it was seen by the presence check, awake.
-                let start = gap.map { since <= $0.from ? $0.to : since } ?? since
-                if try !store.openPresence(at: start) {
-                    logger.fault("Una permanenza con lo stesso inizio era già nello storico: le prossime scritture non la cambiano")
-                }
+            if presence.isPresent, openStay == nil, let since = presence.since,
+               let start = stayStart(since, presence, previousLook) {
+                if try !store.openPresence(at: start) { reportDrift() }
                 openStay = (start, since, start)
+                carriedEnd = nil
                 revision += 1
             }
             if presence.isPresent, let stay = openStay, let lastNear = presence.lastNear, lastNear > stay.lastSeen {
-                try store.touchPresence(startedAt: stay.start, lastSeen: lastNear)
+                if try !store.touchPresence(startedAt: stay.start, lastSeen: lastNear) { reportDrift() }
                 openStay = (stay.start, stay.since, lastNear)
             }
         } catch {
@@ -148,12 +160,27 @@ final class RoomLog: ObservableObject {
         }
     }
 
-    /// A logout or shutdown was asked for and may still be cancelled: the stay stays open with its last sighting. The quit
-    /// that follows ends it; if the app is killed instead, the next launch ends it at that sighting.
-    func powerOffRequested() {
+    /// Where a stay the presence check reports begins. One that began inside the gap was seen by the check, awake. One
+    /// carried across the gap begins again only once a device is heard after the stay the gap ended, from the look before.
+    private func stayStart(_ since: Date, _ presence: Presence, _ previousLook: Date?) -> Date? {
+        guard let gap, since <= gap.from else { return since }
+        guard let lastNear = presence.lastNear, lastNear > (carriedEnd ?? gap.from) else { return nil }
+        return max(gap.to, previousLook ?? gap.to)
+    }
+
+    /// A write that changed nothing: the history no longer has the stay this log follows, as when another copy of the app
+    /// closed it.
+    private func reportDrift() {
+        logger.fault("Una scrittura della presenza non ha cambiato nulla: lo storico non ha la permanenza che il registro segue")
+    }
+
+    /// The Mac is going to sleep, or a logout or shutdown was asked for and may still be cancelled: the stay stays open with
+    /// its last sighting. The quit that follows a shutdown ends it; if the app is killed instead, the next launch ends it at
+    /// that sighting.
+    func saveLastSighting() {
         guard let stay = openStay, let lastNear = environment.presence().lastNear, lastNear > stay.lastSeen else { return }
         do {
-            try environment.store()?.touchPresence(startedAt: stay.start, lastSeen: lastNear)
+            if try environment.store()?.touchPresence(startedAt: stay.start, lastSeen: lastNear) == false { reportDrift() }
             openStay = (stay.start, stay.since, lastNear)
         } catch {
             logger.error("Registrazione della presenza non riuscita: \(String(describing: error), privacy: .public)")
@@ -165,7 +192,7 @@ final class RoomLog: ObservableObject {
         guard let stay = openStay else { return }
         let end = max(environment.presence().lastNear ?? stay.lastSeen, stay.lastSeen)
         do {
-            try environment.store()?.closePresence(startedAt: stay.start, at: end)
+            if try environment.store()?.closePresence(startedAt: stay.start, at: end) == false { reportDrift() }
             openStay = nil
         } catch {
             logger.error("Chiusura della permanenza non riuscita: \(String(describing: error), privacy: .public)")

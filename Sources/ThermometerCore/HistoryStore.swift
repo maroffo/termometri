@@ -133,7 +133,8 @@ public struct HeaterSessionRecord: Equatable, Sendable {
     }
 }
 
-/// A stay near the Mac, from the first moment the user's device was near to the last one.
+/// A stay near the Mac: from when the presence check found the user near, or the end of a gap the stay was carried
+/// across, to the last sighting.
 public struct PresenceInterval: Equatable, Sendable {
     public let start: Date
     /// The last moment the device was seen near; it is the end once the stay is over.
@@ -402,8 +403,9 @@ public final class HistoryStore {
         return sqlite3_changes(database) > 0
     }
 
-    /// Moves the last sighting of an open stay forward; never back, and never on a closed stay.
-    public func touchPresence(startedAt: Date, lastSeen: Date) throws {
+    /// Moves the last sighting of an open stay forward; never back, and never on a closed stay. Returns whether it did.
+    @discardableResult
+    public func touchPresence(startedAt: Date, lastSeen: Date) throws -> Bool {
         let statement = try prepare("""
             UPDATE presence_intervals SET last_seen = ?1
             WHERE started_at = ?2 AND ended_at IS NULL AND ?1 > last_seen
@@ -412,10 +414,12 @@ public final class HistoryStore {
         try check(sqlite3_bind_double(statement, 1, lastSeen.timeIntervalSince1970))
         try check(sqlite3_bind_double(statement, 2, startedAt.timeIntervalSince1970))
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
     }
 
-    /// Only an open stay is closed: a later close keeps the first end.
-    public func closePresence(startedAt: Date, at date: Date) throws {
+    /// Only an open stay is closed: a later close keeps the first end. Returns whether it closed one.
+    @discardableResult
+    public func closePresence(startedAt: Date, at date: Date) throws -> Bool {
         let statement = try prepare("""
             UPDATE presence_intervals SET ended_at = ?1, last_seen = MAX(last_seen, ?1)
             WHERE started_at = ?2 AND ended_at IS NULL
@@ -424,6 +428,7 @@ public final class HistoryStore {
         try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
         try check(sqlite3_bind_double(statement, 2, startedAt.timeIntervalSince1970))
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
     }
 
     /// Ends every stay still open at its last sighting, for the app starting after a crash. Returns how many.

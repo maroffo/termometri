@@ -32,9 +32,8 @@ public enum SunPosition {
                 - 1.25 * eccentricity * eccentricity * sin(2 * radians(meanAnomaly))
         )
         let minutesOfDay = seconds.truncatingRemainder(dividingBy: 86_400) / 60
-        var solarTime = (minutesOfDay + equationOfTime + 4 * longitude).truncatingRemainder(dividingBy: 1_440)
-        if solarTime < 0 { solarTime += 1_440 }
-        // Minutes from 0 to 1440, so the hour angle runs from -180° at solar midnight through 0° at solar noon.
+        // Solar time in minutes, 0° of hour angle at solar noon; whole turns of 360° do not change its cosine.
+        let solarTime = minutesOfDay + equationOfTime + 4 * longitude
         let hourAngle = solarTime / 4 - 180
         let cosZenith = sin(radians(latitude)) * sin(declination)
             + cos(radians(latitude)) * cos(declination) * cos(radians(hourAngle))
