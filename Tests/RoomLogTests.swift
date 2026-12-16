@@ -111,6 +111,7 @@ struct RoomLogTests {
             try lastMinuteBeforeSleep()
             try sleepNoticeKeepsTheStayOpen()
             try sightingsAfterTheSleepNotice()
+            try sleepWithoutNoticeAfterACancelledShutdown()
             try clockBackThenSleep()
             try reopenFromTheLookBefore()
             try gapThreshold()
@@ -132,7 +133,7 @@ struct RoomLogTests {
             try await sensorProblemsWaitForTheNextQuarter()
             try await lightWithoutStore()
             try await failedLightWrite()
-            print("39 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
+            print("40 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
         } catch {
             fputs("Test del registro della stanza fallito: \(error)\n", stderr)
             exit(1)
@@ -549,6 +550,32 @@ struct RoomLogTests {
             try check(try rig.stays().last == PresenceInterval(start: at(500), lastSeen: at(555), end: nil),
                       "Un avvistamento dopo il risveglio la riapre: \(try rig.stays())")
         }
+    }
+
+    /// A sleep with no notice, after a shutdown that was cancelled and a look with no new sighting: a device heard just
+    /// before the sleep, up to a minute after the last look, opens nothing at wake, however old the notice and the sighting.
+    @MainActor
+    static func sleepWithoutNoticeAfterACancelledShutdown() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(10)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willPowerOffNotification, object: nil)
+        rig.now = at(60)
+        log.syncPresence()
+        rig.presence.lastNear = at(100)
+        rig.now = at(500)
+        log.syncPresence()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(0), end: at(0))],
+                  "Un avvistamento di prima del sonno non riapre la permanenza: \(try rig.stays())")
+        rig.now = at(560)
+        rig.presence.lastNear = at(555)
+        log.syncPresence()
+        try check(try rig.stays().last == PresenceInterval(start: at(500), lastSeen: at(555), end: nil),
+                  "Un avvistamento dopo il risveglio la riapre: \(try rig.stays())")
     }
 
     /// After the clock went back, the stay's last sighting is later than the last look before the gap: at wake that
