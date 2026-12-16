@@ -236,17 +236,19 @@ public final class HistoryStore {
                     uv_index REAL
                 ) WITHOUT ROWID
                 """)
-            // Tables made before the UV index get the column; their hours keep it empty. Look and add under one write lock,
-            // so a second process opening the history at the same moment waits and then finds the column.
-            try execute("BEGIN IMMEDIATE")
-            do {
-                if try !columns(of: "weather_hours").contains("uv_index") {
-                    try execute("ALTER TABLE weather_hours ADD COLUMN uv_index REAL")
+            // Tables made before the UV index get the column; their hours keep it empty. Only a table without it takes the
+            // write lock, and looks again under it: a second process adding it at the same moment is waited for, not repeated.
+            if try !columns(of: "weather_hours").contains("uv_index") {
+                try execute("BEGIN IMMEDIATE")
+                do {
+                    if try !columns(of: "weather_hours").contains("uv_index") {
+                        try execute("ALTER TABLE weather_hours ADD COLUMN uv_index REAL")
+                    }
+                    try execute("COMMIT")
+                } catch {
+                    try? execute("ROLLBACK")
+                    throw error
                 }
-                try execute("COMMIT")
-            } catch {
-                try? execute("ROLLBACK")
-                throw error
             }
             // One row per stay near the Mac. last_seen moves every minute while the user is near, so a stay that a crash
             // or a power cut leaves open can still end close to the truth.
@@ -390,12 +392,14 @@ public final class HistoryStore {
         }
     }
 
-    /// Opening a stay that is already there changes nothing.
-    public func openPresence(at date: Date) throws {
+    /// Opening a stay that is already there changes nothing, open or closed. Returns whether this call wrote it.
+    @discardableResult
+    public func openPresence(at date: Date) throws -> Bool {
         let statement = try prepare("INSERT OR IGNORE INTO presence_intervals (started_at, last_seen) VALUES (?1, ?1)")
         defer { sqlite3_finalize(statement) }
         try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
         guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
     }
 
     /// Moves the last sighting of an open stay forward; never back, and never on a closed stay.

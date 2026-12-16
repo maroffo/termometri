@@ -20,6 +20,9 @@ private final class Rig {
     var presence = RoomLog.Presence(isPresent: false, since: nil, lastNear: nil)
     var answer: RoomLog.SensorAnswer = .lux(250)
     var reads = 0
+    /// When set, a read waits until the test resumes it: a sensor that answers late.
+    var holdsReads = false
+    var heldRead: CheckedContinuation<Void, Never>?
     var location = WeatherKitLocation(latitude: 41.9, longitude: 12.5)
     var now: Date
     var store: HistoryStore?
@@ -36,6 +39,11 @@ private final class Rig {
             presence: { [unowned self] in self.presence },
             readLight: { [unowned self] in
                 self.reads += 1
+                if self.holdsReads {
+                    // Only the first read waits: a second one, if the log ever started it, answers at once.
+                    self.holdsReads = false
+                    await withCheckedContinuation { self.heldRead = $0 }
+                }
                 return self.answer
             },
             location: { [unowned self] in self.location },
@@ -87,17 +95,24 @@ struct RoomLogTests {
             try powerOffKeepsTheStay()
             try sleepBreaksTheStay()
             try sleepWithAbsenceEndsAtLastSighting()
+            try sleepWithoutStoreStillBreaksTheStay()
+            try arrivalAtWake()
             try deselectEndsAtLastSighting()
             try clockBackKeepsTheLastSighting()
             try failedWritesAreRetried()
             try stopNotifications()
+            try secondStartKeepsTheStay()
+            try quitAfterClockBack()
+            try powerOffThenNewStay()
+            try await tickWritesSightingAndLight()
+            try await slowReadIsNotRepeated()
             try await lightOncePerQuarterByDay()
             try await noLightAtNight()
             try await noLightWithoutLocation()
             try await sensorProblemsWaitForTheNextQuarter()
             try await lightWithoutStore()
             try await failedLightWrite()
-            print("20 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
+            print("26 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
         } catch {
             fputs("Test del registro della stanza fallito: \(error)\n", stderr)
             exit(1)
@@ -285,6 +300,58 @@ struct RoomLogTests {
                   "Dopo il sonno senza nessuno vicino la permanenza finisce all'ultimo momento visto")
     }
 
+    /// The first look after the sleep finds no history: the break is not lost, the next look still makes it.
+    @MainActor
+    static func sleepWithoutStoreStillBreaksTheStay() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        let store = rig.store
+        rig.store = nil
+        rig.now = at(3_660)
+        rig.presence.lastNear = at(3_660)
+        log.syncPresence()
+        rig.store = store
+        rig.now = at(3_720)
+        rig.presence.lastNear = at(3_720)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(0), lastSeen: at(60), end: at(60)),
+                            PresenceInterval(start: at(3_660), lastSeen: at(3_720), end: nil)],
+                  "Il taglio del sonno arriva anche se al primo controllo lo storico mancava: \(stays)")
+    }
+
+    /// Nobody near before the sleep; the device is heard right after the wake, before the log's first look.
+    @MainActor
+    static func arrivalAtWake() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.now = at(60)
+        log.syncPresence()
+        rig.now = at(3_660.01)
+        rig.presence = .init(isPresent: true, since: at(3_660), lastNear: at(3_660))
+        log.presenceChanged()
+        for minute in 1...3 {
+            rig.now = at(3_660 + Double(minute) * 60)
+            rig.presence.lastNear = rig.now
+            log.syncPresence()
+        }
+        rig.now = at(3_900 + 600)
+        rig.presence = .init(isPresent: false, since: at(4_500), lastNear: at(3_900))
+        log.presenceChanged()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(3_660), lastSeen: at(3_900), end: at(3_900))],
+                  "Un arrivo dopo il risveglio non è una permanenza portata a cavallo del sonno: \(stays)")
+    }
+
     @MainActor
     static func deselectEndsAtLastSighting() throws {
         let rig = try Rig(now: at(0))
@@ -380,6 +447,95 @@ struct RoomLogTests {
                   "Uscita dall'app: permanenza chiusa all'ultimo momento visto")
     }
 
+    /// Starting again, as a second call would, must not end the stay in progress.
+    @MainActor
+    static func secondStartKeepsTheStay() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        try check(log.tickInterval == nil, "Nessun timer prima dell'avvio")
+        log.start()
+        try check(log.tickInterval == 60, "Un controllo al minuto dopo l'avvio")
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        log.start()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(60), end: nil)],
+                  "Un secondo avvio lascia aperta la permanenza in corso")
+    }
+
+    @MainActor
+    static func quitAfterClockBack() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(240)
+        rig.presence.lastNear = at(240)
+        log.syncPresence()
+        rig.presence.lastNear = at(100)
+        log.stop()
+        try check(try rig.stays().first?.end == at(240), "All'uscita la fine non torna prima dell'ultimo momento scritto")
+    }
+
+    /// The shutdown notice's sighting is the stay's last one if the next look finds a different stay.
+    @MainActor
+    static func powerOffThenNewStay() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(100)
+        rig.presence.lastNear = at(100)
+        log.powerOffRequested()
+        rig.now = at(2_000)
+        rig.presence = .init(isPresent: true, since: at(1_990), lastNear: at(2_000))
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays.first == PresenceInterval(start: at(0), lastSeen: at(100), end: at(100)),
+                  "La permanenza finisce al momento scritto all'avviso di spegnimento: \(stays)")
+    }
+
+    /// The minute timer's work: the sighting moves and the light is read.
+    @MainActor
+    static func tickWritesSightingAndLight() async throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(58)
+        await log.tick()
+        try check(try rig.stays().first?.lastSeen == at(58), "Il controllo al minuto scrive l'ultimo momento visto")
+        try check(try rig.light().count == 1, "Il controllo al minuto legge la luce")
+    }
+
+    /// A read still waiting for the sensor when the next quarter starts is not doubled.
+    @MainActor
+    static func slowReadIsNotRepeated() async throws {
+        let rig = try Rig(now: at(890))
+        defer { rig.removeFiles() }
+        rig.holdsReads = true
+        let log = rig.makeLog()
+        log.start()
+        let first = Task { await log.readLightIfDue() }
+        while rig.heldRead == nil { await Task.yield() }
+        rig.now = at(900)
+        await log.readLightIfDue()
+        try check(rig.reads == 1, "Nessuna seconda lettura mentre la prima aspetta il sensore")
+        rig.heldRead?.resume()
+        await first.value
+        try check(rig.reads == 1 && (try rig.light()).count == 1, "Una sola lettura salvata")
+    }
+
     @MainActor
     static func lightOncePerQuarterByDay() async throws {
         let rig = try Rig(now: at(30))
@@ -462,6 +618,12 @@ struct RoomLogTests {
         try rig.restore("light_readings")
         try check(log.lightStatus == .storageFailed && (try rig.light()).isEmpty,
                   "Una lettura che non si salva è un problema dello storico, non del sensore")
+        rig.now = at(60)
+        await log.readLightIfDue()
+        try check(rig.reads == 1, "Dopo un salvataggio fallito si riprova al quarto successivo, non subito")
+        rig.now = at(900)
+        await log.readLightIfDue()
+        try check(try rig.light().count == 1, "Al quarto successivo la lettura si salva")
     }
 
     @MainActor

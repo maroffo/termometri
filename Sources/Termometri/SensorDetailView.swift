@@ -245,16 +245,17 @@ private struct SensorDetailView: View {
             ? try? monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
                                                                              end: chartEnd), now: chartEnd)
             : nil
-        // Like the sessions: if the stays or the light cannot be read, the charts stay without them.
+        // Like the sessions, each on its own: if the stays or the light cannot be read, the charts stay without them.
         let window = DateInterval(start: period.startDate(relativeTo: chartEnd), end: chartEnd)
-        let room = period == .day && isMacRoom ? try? monitor.roomActivity(in: window) : nil
-        stays = room?.stays.compactMap { stay in
+        let showsRoom = period == .day && isMacRoom
+        let roomStays = showsRoom ? try? monitor.presenceIntervals(overlapping: window) : nil
+        stays = roomStays?.compactMap { stay in
             // A stay still open lasts until now.
             let end = min(stay.end ?? chartEnd, chartEnd)
             let start = max(stay.start, window.start)
             return start < end ? DateInterval(start: start, end: end) : nil
         } ?? []
-        light = room?.light ?? []
+        light = (showsRoom ? try? monitor.lightReadings(in: window) : nil) ?? []
         // Loaded whether or not the weather is on, so turning it on shows them at once; drawn only when it is.
         weatherHours = WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor)
             .flatMap { try? monitor.weatherHours(startingIn: $0) } ?? []

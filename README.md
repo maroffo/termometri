@@ -462,8 +462,9 @@ l’ultimo momento in cui un dispositivo scelto era vicino, che diventa la fine 
 arriva l’assenza (il ritardo non viene contato). Senza dispositivi scelti non si salvano
 permanenze; la luce sì. Se il Mac si spegne di colpo o l’app si chiude in modo anomalo,
 la permanenza rimasta aperta finisce all’ultimo momento registrato, aggiornato ogni
-minuto. Lo stop del Mac interrompe la permanenza: se al risveglio sei vicino ne comincia
-una nuova.
+minuto. Più di 5 minuti senza controlli (uno stop del Mac, l’app bloccata) interrompono la
+permanenza: se dopo sei vicino ne comincia una nuova. Un avviso di spegnimento o di
+uscita dall’account lascia aperta la permanenza, perché si può ancora annullare.
 
 La luce viene dal sensore di luminosità dei MacBook, in lux, ogni 15 minuti dall’alba
 al tramonto; alba e tramonto si calcolano dalla posizione di Apple Meteo, che serve anche
@@ -480,7 +481,8 @@ Permanenze e luce non appartengono a un termometro: si vedono nel dettaglio del
 termometro scelto in Impostazioni › **Termoventilatore**, che richiede il DIRIGERA
 abbinato e una presa. Senza, vengono salvate lo stesso ma nessun grafico le mostra, e
 neanche la riga sullo stato del sensore; scegliendo un altro termometro si spostano con
-la scelta.
+la scelta. Con la regola spenta restano sull’ultimo termometro scelto, anche se il menu
+mostra Nessuno.
 
 ## Dati locali
 
@@ -538,10 +540,11 @@ richiesta, risposte ed errori, orari delle richieste, ore nello storico, asse de
 con la previsione, chiave nel Portachiavi, posizione), collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
 segnale, soglia, ritardo di assenza, scelta dei dispositivi), registro della stanza
-(permanenze, luce dall’alba al tramonto, coperchio chiuso, sensore assente, riavvio),
-altezza del sole, regola del termoventilatore
-(tabella di decisione, sessioni nello storico, sfondo e riepilogo delle accensioni nei
-grafici) e automazione (scene prima di accendere, comandi falliti, ripresa dopo un riavvio,
+(permanenze, luce dall’alba al tramonto, coperchio chiuso, sensore assente, riavvio,
+avviso di spegnimento, stop del Mac, scritture ripetute dopo un errore), altezza del sole,
+tratti del grafico della luce, migrazione dello storico con due aperture contemporanee,
+regola del termoventilatore (tabella di decisione, sessioni nello storico, sfondo e
+riepilogo delle accensioni nei grafici) e automazione (scene prima di accendere, comandi falliti, ripresa dopo un riavvio,
 interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi e le preferenze sono sostituiti in memoria; i test della presenza ricevono

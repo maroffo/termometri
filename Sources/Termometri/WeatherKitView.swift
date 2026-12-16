@@ -20,7 +20,7 @@ struct WeatherKitView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Mostra temperatura e umidità di Apple Meteo nei grafici delle 24 ore dei termometri esterni, con la previsione delle 12 ore successive, e le salva ogni ora nello storico insieme a nuvolosità, vento, pioggia e indice UV. La posizione serve anche a sapere quando è giorno, per misurare la luce della stanza.")
+            Text("Mostra temperatura e umidità di Apple Meteo nei grafici delle 24 ore dei termometri esterni, con la previsione delle 12 ore successive, e le salva ogni ora nello storico insieme a nuvolosità, vento, pioggia e indice UV. La posizione, che si imposta anche senza chiave né iscrizione, serve anche a sapere quando è giorno, per misurare la luce della stanza.")
                 .font(.callout).foregroundStyle(.secondary)
             Text("Serve un’iscrizione all’Apple Developer Program: un App ID con WeatherKit spuntato in App Services, un Services ID e una chiave con WeatherKit (file .p8).")
                 .font(.callout).foregroundStyle(.secondary)

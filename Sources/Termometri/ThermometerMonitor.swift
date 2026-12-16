@@ -179,10 +179,16 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         return try historyStore.weatherHours(startingIn: window)
     }
 
-    /// The stays near the Mac and the light it measured inside the window, for the chart of the Mac's room.
-    func roomActivity(in window: DateInterval) throws -> (stays: [PresenceInterval], light: [LightReading]) {
+    /// The stays near the Mac inside the window, for the charts of the Mac's room.
+    func presenceIntervals(overlapping window: DateInterval) throws -> [PresenceInterval] {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
-        return (try historyStore.presenceIntervals(overlapping: window), try historyStore.lightReadings(in: window))
+        return try historyStore.presenceIntervals(overlapping: window)
+    }
+
+    /// The light the Mac measured inside the window, for the chart of its room.
+    func lightReadings(in window: DateInterval) throws -> [LightReading] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.lightReadings(in: window)
     }
 
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {

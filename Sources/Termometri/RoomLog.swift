@@ -41,8 +41,11 @@ final class RoomLog: ObservableObject {
         var now: () -> Date
     }
 
-    /// Longer than this between two looks, the Mac slept or the app stalled: whoever was near before may have left.
-    static let longestGap: TimeInterval = 5 * 60
+    /// The log looks every minute, and at every change of the presence check.
+    static let lookInterval: TimeInterval = 60
+    /// Longer than this between two looks, five missed minutes, the Mac slept or the app stalled: whoever was near before
+    /// may have left.
+    static let longestGap: TimeInterval = 5 * lookInterval
 
     @Published private(set) var lightStatus: LightStatus = .waiting
     /// Grows at every write, so a chart showing stays or light reloads.
@@ -76,7 +79,7 @@ final class RoomLog: ObservableObject {
         } catch {
             logger.error("Chiusura delle permanenze rimaste aperte non riuscita: \(String(describing: error), privacy: .public)")
         }
-        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: Self.lookInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -92,6 +95,9 @@ final class RoomLog: ObservableObject {
             }
         ]
     }
+
+    /// The minute timer's interval once started.
+    var tickInterval: TimeInterval? { timer?.timeInterval }
 
     /// The presence check changed: an arrival opens a stay, an absence closes it.
     func presenceChanged() {
@@ -113,7 +119,8 @@ final class RoomLog: ObservableObject {
         do {
             if let stay = openStay {
                 let same = presence.isPresent && presence.since == stay.since
-                let carried = same && (gap.map { $0.to > stay.lastSeen } ?? false)
+                // Carried only if it began before the gap and nothing after the gap was written for it yet.
+                let carried = same && (gap.map { stay.since <= $0.from && $0.to > stay.lastSeen } ?? false)
                 if carried || !same {
                     // Absent: the stay ended at the last sighting. Carried across a gap or already in a later stay: at the
                     // last one written. Never before it, even if the clock went back.
@@ -126,7 +133,9 @@ final class RoomLog: ObservableObject {
             if presence.isPresent, openStay == nil, let since = presence.since {
                 // A start from before the gap was carried across it; one inside it was seen by the presence check, awake.
                 let start = gap.map { since <= $0.from ? $0.to : since } ?? since
-                try store.openPresence(at: start)
+                if try !store.openPresence(at: start) {
+                    logger.fault("Una permanenza con lo stesso inizio era già nello storico: le prossime scritture non la cambiano")
+                }
                 openStay = (start, since, start)
                 revision += 1
             }
@@ -139,8 +148,8 @@ final class RoomLog: ObservableObject {
         }
     }
 
-    /// A logout or shutdown was asked for and may still be cancelled: the stay stays open with its last sighting, where the
-    /// next launch ends it if the Mac does go down.
+    /// A logout or shutdown was asked for and may still be cancelled: the stay stays open with its last sighting. The quit
+    /// that follows ends it; if the app is killed instead, the next launch ends it at that sighting.
     func powerOffRequested() {
         guard let stay = openStay, let lastNear = environment.presence().lastNear, lastNear > stay.lastSeen else { return }
         do {

@@ -144,21 +144,26 @@ struct ThermometerCoreTests {
             ("Oslo", 59.9139, 10.7522, "2026-03-20T06:00:00Z", 4.313),
             ("Sydney", -33.8688, 151.2093, "2026-03-20T06:00:00Z", 25.144),
             ("Sydney", -33.8688, 151.2093, "2026-06-21T10:00:00Z", -37.681),
+            // West of Greenwich, early in the UTC day: the local solar time wraps below midnight.
+            ("New York", 40.7128, -74.006, "2026-06-21T00:30:00Z", -0.745),
+            ("Los Angeles", 34.0522, -118.2437, "2026-12-16T23:00:00Z", 16.807),
+            ("Honolulu", 21.3069, -157.8583, "2026-03-20T02:00:00Z", 36.468),
         ]
         for (name, latitude, longitude, time, expected) in cases {
             let elevation = SunPosition.elevation(at: utc(time), latitude: latitude, longitude: longitude)
             try expect(abs(elevation - expected) < 0.003, "Altezza del sole a \(name) alle \(time): \(elevation), attesa \(expected)")
         }
-        // Sunrise and sunset as almanacs give them: Rome 06:31:33 and 15:39:37 UTC on 16 December 2026.
+        // Sunrise and sunset as almanacs give them: Rome 06:31:33 and 15:39:37 UTC on 16 December 2026. The formula crosses
+        // the horizon at 06:31:17 and 15:39:54: the points bracket both within seconds, so a horizon off by 0.08° fails.
         let rome = (latitude: 41.9028, longitude: 12.4964)
-        try expect(!SunPosition.isUp(at: utc("2026-12-16T06:30:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Un minuto prima dell'alba il sole non è sorto")
-        try expect(SunPosition.isUp(at: utc("2026-12-16T06:32:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Un minuto dopo l'alba il sole è sorto")
-        try expect(SunPosition.isUp(at: utc("2026-12-16T15:38:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Un minuto prima del tramonto il sole è ancora su")
-        try expect(!SunPosition.isUp(at: utc("2026-12-16T15:40:30Z"), latitude: rome.latitude, longitude: rome.longitude),
-                   "Un minuto dopo il tramonto il sole è tramontato")
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T06:31:10Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Poco prima dell'alba il sole non è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T06:31:40Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Poco dopo l'alba il sole è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T15:39:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Poco prima del tramonto il sole è ancora su")
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T15:40:00Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Poco dopo il tramonto il sole è tramontato")
         // Polar night: in Tromsø the sun stays below the horizon all day in mid December.
         for hour in stride(from: 0, through: 23, by: 1) {
             let time = utc(String(format: "2026-12-16T%02d:00:00Z", hour))
@@ -169,9 +174,10 @@ struct ThermometerCoreTests {
     static func presenceIntervals() throws {
         try withStore { store, url in
             let start = Date(timeIntervalSince1970: 1_800_000_000)
-            try store.openPresence(at: start)
-            // Opening it again, as after a restart that finds the user still near, changes nothing.
-            try store.openPresence(at: start)
+            let written = try store.openPresence(at: start)
+            // Opening it again, as after a restart that finds the user still near, changes nothing and says so.
+            let writtenAgain = try store.openPresence(at: start)
+            try expect(written && !writtenAgain, "La prima apertura scrive, la seconda no")
             let window = DateInterval(start: start.addingTimeInterval(-3_600), duration: 6 * 3_600)
             var intervals = try store.presenceIntervals(overlapping: window)
             try expect(intervals == [PresenceInterval(start: start, lastSeen: start, end: nil)], "Permanenza aperta")

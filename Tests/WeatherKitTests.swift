@@ -13,6 +13,14 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) thr
     if !condition() { throw WeatherTestFailure(description: message) }
 }
 
+/// The result of opening the history on another thread.
+private final class OpenOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    func set(_ error: String?) { lock.withLock { value = error } }
+    var error: String? { lock.withLock { value } }
+}
+
 /// What the fake Apple server answers next, and every request it received.
 private final class StubState: @unchecked Sendable {
     enum Reply { case status(Int, String), transportFailure, redirect(toHost: String), notHTTP }
@@ -370,6 +378,7 @@ struct WeatherKitTests {
                    "Ora della richiesta: dice se il valore è una previsione o arrivato dopo")
         try legacyHistoryGainsWeather()
         try legacyWeatherGainsUVIndex()
+        try concurrentUVIndexMigration()
         try failedSaveWritesNothing()
     }
 
@@ -447,6 +456,44 @@ struct WeatherKitTests {
         let reopened = try HistoryStore(url: url)
         let all = try reopened.weatherHours(startingIn: DateInterval(start: now, duration: 3600))
         try expect(all == [old, next], "La colonna nuova si riempie dalle ore successive")
+    }
+
+    /// Another process adds the column while this one is opening: this one waits for its lock, then finds the column and
+    /// does not add it again.
+    static func concurrentUVIndexMigration() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("concurrent-uv-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        // A current history without the column: every other table is there already.
+        do { _ = try HistoryStore(url: url) }
+        var other: OpaquePointer?
+        try expect(sqlite3_open(url.path, &other) == SQLITE_OK, "Seconda connessione")
+        defer { sqlite3_close(other) }
+        try expect(sqlite3_exec(other, "ALTER TABLE weather_hours DROP COLUMN uv_index", nil, nil, nil) == SQLITE_OK,
+                   "Colonna tolta per simulare uno storico vecchio")
+        try expect(sqlite3_exec(other, "BEGIN IMMEDIATE; ALTER TABLE weather_hours ADD COLUMN uv_index REAL", nil, nil, nil)
+                   == SQLITE_OK, "L'altro processo aggiunge la colonna senza ancora confermare")
+        let opened = DispatchSemaphore(value: 0)
+        let outcome = OpenOutcome()
+        DispatchQueue.global().async {
+            do {
+                _ = try HistoryStore(url: url)
+                outcome.set(nil)
+            } catch {
+                outcome.set(String(describing: error))
+            }
+            opened.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        try expect(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK, "L'altro processo conferma")
+        opened.wait()
+        try expect(outcome.error == nil, "Apertura riuscita dopo l'attesa: \(outcome.error ?? "")")
+        var statement: OpaquePointer?
+        try expect(sqlite3_prepare_v2(other, "SELECT count(*) FROM pragma_table_info('weather_hours') WHERE name = 'uv_index'",
+                                      -1, &statement, nil) == SQLITE_OK, "Lettura delle colonne")
+        defer { sqlite3_finalize(statement) }
+        try expect(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1, "Una sola colonna uv_index")
     }
 
     static func chartDomain() throws {
