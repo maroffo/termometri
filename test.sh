@@ -53,5 +53,9 @@ swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/Modu
   Sources/Termometri/PresenceMonitor.swift \
   Tests/TestDefaults.swift Tests/PresenceTests.swift -o "$build_dir/PresenceTests"
 "$build_dir/PresenceTests"
+swiftc -parse-as-library -warnings-as-errors -module-cache-path "$build_dir/ModuleCache" \
+  -I "$build_dir" -L "$build_dir" -lThermometerCore \
+  Sources/Termometri/RoomLog.swift Tests/RoomLogTests.swift -o "$build_dir/RoomLogTests"
+"$build_dir/RoomLogTests"
 plutil -lint dist/Termometri.app/Contents/Info.plist
 codesign --verify --strict dist/Termometri.app

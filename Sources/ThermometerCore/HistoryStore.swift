@@ -133,6 +133,47 @@ public struct HeaterSessionRecord: Equatable, Sendable {
     }
 }
 
+/// A stay near the Mac: from when the presence check found the user near, or the end of a gap the stay was carried
+/// across, to the last sighting.
+public struct PresenceInterval: Equatable, Sendable {
+    public let start: Date
+    /// The last moment the device was seen near; it is the end once the stay is over.
+    public let lastSeen: Date
+    /// Nil while the user is still near.
+    public let end: Date?
+
+    public init(start: Date, lastSeen: Date, end: Date?) {
+        self.start = start
+        self.lastSeen = lastSeen
+        self.end = end
+    }
+}
+
+/// The light measured by the Mac's ambient light sensor, in lux.
+public struct LightReading: Equatable, Sendable {
+    public let timestamp: Date
+    public let lux: Double
+
+    public init(timestamp: Date, lux: Double) {
+        self.timestamp = timestamp
+        self.lux = lux
+    }
+
+    /// Readings in time order, split where at least one quarter hour is missing (a night, the lid closed, a failed read),
+    /// so a chart never draws light that was not measured. Reads drift by up to a minute inside their quarter.
+    public static func runs(_ readings: [LightReading], gap: TimeInterval = 20 * 60) -> [[LightReading]] {
+        var runs: [[LightReading]] = []
+        for reading in readings {
+            if let last = runs.last?.last, reading.timestamp.timeIntervalSince(last.timestamp) <= gap {
+                runs[runs.count - 1].append(reading)
+            } else {
+                runs.append([reading])
+            }
+        }
+        return runs
+    }
+}
+
 public final class HistoryStore {
     public struct StoreError: Error, CustomStringConvertible {
         public let description: String
@@ -192,7 +233,37 @@ public final class HistoryStore {
                     cloud_cover REAL,
                     wind_speed REAL,
                     precipitation REAL,
-                    fetched_at REAL NOT NULL
+                    fetched_at REAL NOT NULL,
+                    uv_index REAL
+                ) WITHOUT ROWID
+                """)
+            // Tables made before the UV index get the column; their hours keep it empty. Only a table without it takes the
+            // write lock, and looks again under it: a second process adding it at the same moment is waited for, not repeated.
+            if try !columns(of: "weather_hours").contains("uv_index") {
+                try execute("BEGIN IMMEDIATE")
+                do {
+                    if try !columns(of: "weather_hours").contains("uv_index") {
+                        try execute("ALTER TABLE weather_hours ADD COLUMN uv_index REAL")
+                    }
+                    try execute("COMMIT")
+                } catch {
+                    try? execute("ROLLBACK")
+                    throw error
+                }
+            }
+            // One row per stay near the Mac. last_seen moves every minute while the user is near, so a stay that a crash
+            // or a power cut leaves open can still end close to the truth.
+            try execute("""
+                CREATE TABLE IF NOT EXISTS presence_intervals (
+                    started_at REAL NOT NULL PRIMARY KEY,
+                    last_seen REAL NOT NULL,
+                    ended_at REAL
+                ) WITHOUT ROWID
+                """)
+            try execute("""
+                CREATE TABLE IF NOT EXISTS light_readings (
+                    recorded_at REAL NOT NULL PRIMARY KEY,
+                    lux REAL NOT NULL
                 ) WITHOUT ROWID
                 """)
         } catch {
@@ -322,14 +393,108 @@ public final class HistoryStore {
         }
     }
 
+    /// Opening a stay that is already there changes nothing, open or closed. Returns whether this call wrote it.
+    @discardableResult
+    public func openPresence(at date: Date) throws -> Bool {
+        let statement = try prepare("INSERT OR IGNORE INTO presence_intervals (started_at, last_seen) VALUES (?1, ?1)")
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
+    }
+
+    /// Moves the last sighting of an open stay forward; never back, and never on a closed stay. Returns whether it did.
+    @discardableResult
+    public func touchPresence(startedAt: Date, lastSeen: Date) throws -> Bool {
+        let statement = try prepare("""
+            UPDATE presence_intervals SET last_seen = ?1
+            WHERE started_at = ?2 AND ended_at IS NULL AND ?1 > last_seen
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, lastSeen.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, startedAt.timeIntervalSince1970))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
+    }
+
+    /// Only an open stay is closed: a later close keeps the first end. Returns whether it closed one.
+    @discardableResult
+    public func closePresence(startedAt: Date, at date: Date) throws -> Bool {
+        let statement = try prepare("""
+            UPDATE presence_intervals SET ended_at = ?1, last_seen = MAX(last_seen, ?1)
+            WHERE started_at = ?2 AND ended_at IS NULL
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, startedAt.timeIntervalSince1970))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+        return sqlite3_changes(database) > 0
+    }
+
+    /// Ends every stay still open at its last sighting, for the app starting after a crash. Returns how many.
+    @discardableResult
+    public func closeOpenPresence() throws -> Int {
+        try execute("UPDATE presence_intervals SET ended_at = last_seen WHERE ended_at IS NULL")
+        return Int(sqlite3_changes(database))
+    }
+
+    /// The stays that touch the interval: begun before its end, and still open or ended after its start; oldest first.
+    public func presenceIntervals(overlapping interval: DateInterval) throws -> [PresenceInterval] {
+        let statement = try prepare("""
+            SELECT started_at, last_seen, ended_at FROM presence_intervals
+            WHERE started_at < ? AND (ended_at IS NULL OR ended_at > ?)
+            ORDER BY started_at
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, interval.end.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, interval.start.timeIntervalSince1970))
+        var intervals: [PresenceInterval] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return intervals }
+            guard result == SQLITE_ROW else { throw storeError() }
+            intervals.append(PresenceInterval(start: Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)),
+                                              lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                                              end: optionalDouble(statement, 2).map(Date.init(timeIntervalSince1970:))))
+        }
+    }
+
+    /// A second reading at the same moment replaces the first.
+    public func recordLight(_ lux: Double, at date: Date) throws {
+        let statement = try prepare("INSERT OR REPLACE INTO light_readings (recorded_at, lux) VALUES (?, ?)")
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, date.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, lux))
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
+    }
+
+    /// The light readings inside the interval, its ends included, oldest first.
+    public func lightReadings(in interval: DateInterval) throws -> [LightReading] {
+        let statement = try prepare("""
+            SELECT recorded_at, lux FROM light_readings WHERE recorded_at >= ? AND recorded_at <= ? ORDER BY recorded_at
+            """)
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_double(statement, 1, interval.start.timeIntervalSince1970))
+        try check(sqlite3_bind_double(statement, 2, interval.end.timeIntervalSince1970))
+        var readings: [LightReading] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return readings }
+            guard result == SQLITE_ROW else { throw storeError() }
+            readings.append(LightReading(timestamp: Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)),
+                                         lux: sqlite3_column_double(statement, 1)))
+        }
+    }
+
     /// Each hour received replaces what was stored for it, all of them or none.
     public func saveWeatherHours(_ hours: [WeatherHour], location: WeatherKitLocation, fetchedAt: Date) throws {
         try execute("BEGIN IMMEDIATE")
         do {
             let statement = try prepare("""
                 INSERT OR REPLACE INTO weather_hours
-                    (hour, latitude, longitude, temperature, humidity, cloud_cover, wind_speed, precipitation, fetched_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (hour, latitude, longitude, temperature, humidity, cloud_cover, wind_speed, precipitation, fetched_at,
+                     uv_index)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """)
             defer { sqlite3_finalize(statement) }
             for hour in hours {
@@ -341,6 +506,7 @@ public final class HistoryStore {
                 try check(sqlite3_bind_double(statement, 5, hour.humidity))
                 try bind([hour.cloudCover, hour.windSpeed, hour.precipitation], to: statement, from: 6)
                 try check(sqlite3_bind_double(statement, 9, fetchedAt.timeIntervalSince1970))
+                try bind([hour.uvIndex], to: statement, from: 10)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw storeError() }
             }
             try execute("COMMIT")
@@ -353,7 +519,7 @@ public final class HistoryStore {
     /// The hours of Apple Weather that start inside the interval, its ends included, oldest first.
     public func weatherHours(startingIn interval: DateInterval) throws -> [WeatherHour] {
         let statement = try prepare("""
-            SELECT hour, temperature, humidity, cloud_cover, wind_speed, precipitation
+            SELECT hour, temperature, humidity, cloud_cover, wind_speed, precipitation, uv_index
             FROM weather_hours
             WHERE hour >= ? AND hour <= ?
             ORDER BY hour
@@ -370,7 +536,7 @@ public final class HistoryStore {
                                      temperature: sqlite3_column_double(statement, 1),
                                      humidity: sqlite3_column_double(statement, 2),
                                      cloudCover: optionalDouble(statement, 3), windSpeed: optionalDouble(statement, 4),
-                                     precipitation: optionalDouble(statement, 5)))
+                                     precipitation: optionalDouble(statement, 5), uvIndex: optionalDouble(statement, 6)))
         }
     }
 
@@ -501,6 +667,19 @@ public final class HistoryStore {
 
     private func text(_ statement: OpaquePointer, _ index: Int32) -> String? {
         sqlite3_column_text(statement, index).map { String(cString: $0) }
+    }
+
+    private func columns(of table: String) throws -> Set<String> {
+        let statement = try prepare("SELECT name FROM pragma_table_info(?)")
+        defer { sqlite3_finalize(statement) }
+        try check(sqlite3_bind_text(statement, 1, table, -1, transient))
+        var names = Set<String>()
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return names }
+            guard result == SQLITE_ROW else { throw storeError() }
+            if let name = text(statement, 0) { names.insert(name) }
+        }
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer {

@@ -59,6 +59,14 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         timeZone: .autoupdatingCurrent,
         calendar: .autoupdatingCurrent
     ))
+    private(set) lazy var roomLog = RoomLog(environment: RoomLog.Environment(
+        presence: { [unowned self] in RoomLog.Presence(self.presence.state, lastNear: self.presence.lastNear) },
+        readLight: { await AmbientLight.read() },
+        location: { [unowned self] in self.weather.configuration.location },
+        store: { [unowned self] in self.historyStore },
+        now: { Date() }
+    ))
+    private var presenceObserver: AnyCancellable?
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -124,6 +132,11 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
         dirigera.refresh()
         heater.start()
         weather.start()
+        roomLog.start()
+        // @Published announces the new state before storing it: the log reads it once the change is done.
+        presenceObserver = presence.$state.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.roomLog.presenceChanged()
+        }
     }
 
     func renameSensor(_ id: UUID, to name: String) {
@@ -161,6 +174,18 @@ final class ThermometerMonitor: NSObject, ObservableObject, @preconcurrency CBCe
     func weatherHours(startingIn window: DateInterval) throws -> [WeatherHour] {
         guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
         return try historyStore.weatherHours(startingIn: window)
+    }
+
+    /// The stays near the Mac inside the window, for the charts of the Mac's room.
+    func presenceIntervals(overlapping window: DateInterval) throws -> [PresenceInterval] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.presenceIntervals(overlapping: window)
+    }
+
+    /// The light the Mac measured inside the window, for the chart of its room.
+    func lightReadings(in window: DateInterval) throws -> [LightReading] {
+        guard let historyStore else { throw HistoryStore.StoreError(description: "Storico non disponibile.") }
+        return try historyStore.lightReadings(in: window)
     }
 
     func temperatureExtremes(for id: UUID, period: HistoryPeriod, now: Date) throws -> TemperatureExtremes? {

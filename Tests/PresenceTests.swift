@@ -147,9 +147,11 @@ struct PresenceTests {
         // Still near half a minute later: the start of the presence does not move.
         burst(&tracker, saiph, -50, endingAt: 30)
         try check(tracker.update(configuration, now: at(30)) == PresenceState(isPresent: true, since: at(0)), "since kept while near")
+        try check(tracker.lastNear == at(30), "last near moves while near: \(String(describing: tracker.lastNear))")
         // The signal drops for a moment: still present.
         burst(&tracker, saiph, -75, endingAt: 95)
         try check(tracker.update(configuration, now: at(95)) == PresenceState(isPresent: true, since: at(0)), "a dip is not an absence")
+        try check(tracker.lastNear == at(30), "a dip does not count as near")
         // Back near at 100 s: (5 * -75 + 5 * -45) / 10 = -60.
         burst(&tracker, saiph, -45, endingAt: 100)
         _ = tracker.update(configuration, now: at(100))
@@ -157,6 +159,7 @@ struct PresenceTests {
         try check(tracker.update(configuration, now: at(100 + 599)).isPresent, "still present before the delay")
         let gone = tracker.update(configuration, now: at(100 + 600))
         try check(gone == PresenceState(isPresent: false, since: at(100 + 600)), "absent at the delay: \(gone)")
+        try check(tracker.lastNear == at(100), "the stay ended when the device was last near, not at the delay")
         // Back at the desk: present again.
         burst(&tracker, saiph, -52, endingAt: 900)
         try check(tracker.update(configuration, now: at(900)) == PresenceState(isPresent: true, since: at(900)), "back")
@@ -181,6 +184,7 @@ struct PresenceTests {
         try check(tracker.update(chosen(saiph), now: at(10)).isPresent, "present")
         try check(tracker.update(PresenceConfiguration(), now: at(11)) == PresenceState(isPresent: false, since: nil),
                   "no device chosen: no presence")
+        try check(tracker.lastNear == nil, "no device chosen: never near")
     }
 
     static func configurationLimits() throws {
@@ -306,6 +310,7 @@ struct PresenceTests {
         clock.now = at(30 + 601)
         monitor.tick()
         try check(monitor.state == PresenceState(isPresent: false, since: at(30 + 600)), "absent: \(monitor.state)")
+        try check(monitor.lastNear == at(30), "last near kept after the absence: \(String(describing: monitor.lastNear))")
         try check(changes == 1, "one change published: \(changes)")
         subscription.cancel()
         listSubscription.cancel()

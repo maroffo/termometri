@@ -78,7 +78,8 @@ public struct PresenceTracker: Sendable {
     }
 
     private var samples: [UUID: [Sample]] = [:]
-    private var lastNear: Date?
+    /// The last moment a chosen device was near: where a stay ends, since the absence comes only after the delay.
+    public private(set) var lastNear: Date?
     public private(set) var state = PresenceState(isPresent: false, since: nil)
 
     public init() {}

@@ -1,5 +1,5 @@
 // ABOUTME: A thermometer's window: name, indoor or outdoor placement, current reading and the history charts
-// ABOUTME: Says whether the thermometer is shared online or leads the heater rule; outdoor ones also show Apple Weather
+// ABOUTME: Sharing and heater rule; Apple Weather on outdoor ones, stays near the Mac and light on the heater's one
 import AppKit
 import Charts
 import Combine
@@ -60,6 +60,9 @@ private struct SensorDetailView: View {
     @ViewState private var heaterActivity: HeaterActivity?
     /// Apple Weather's hours of the 24-hour view and its forecast, for an outdoor thermometer.
     @ViewState private var weatherHours: [WeatherHour] = []
+    /// The user's stays near the Mac and the light it measured, in the 24-hour view of the Mac's room.
+    @ViewState private var stays: [DateInterval] = []
+    @ViewState private var light: [LightReading] = []
     @ViewState private var chartEnd = Date()
     @ViewState private var historyError: String?
 
@@ -71,6 +74,9 @@ private struct SensorDetailView: View {
                           isEnabled: weather.configuration.isEnabled, hours: weatherHours)
     }
     private var showsWeather: Bool { weatherLayers.line }
+    /// The thermometer chosen for the heater sits in the Mac's room, even with the rule off: the stays and the light are
+    /// that room's.
+    private var isMacRoom: Bool { monitor.heater.configuration.sensorID == sensorID }
     private var showsForecast: Bool { weatherLayers.forecast }
 
     var body: some View {
@@ -134,8 +140,12 @@ private struct SensorDetailView: View {
                                              extremes: metric == .temperature ? extremes : nil,
                                              heaterPeriods: metric == .battery ? [] : heaterActivity?.periods ?? [],
                                              heaterSummary: metric == .temperature ? heaterHeadline : nil,
+                                             presencePeriods: metric == .battery ? [] : stays,
                                              forecast: showsForecast,
                                              weather: showsWeather && metric != .battery ? WeatherKit.line(weatherHours) : [])
+                            }
+                            if metric == .temperature, period == .day, isMacRoom {
+                                LightChart(readings: light, end: chartEnd, forecast: showsForecast, roomLog: monitor.roomLog)
                             }
                         }
                         if showsWeather {
@@ -164,12 +174,18 @@ private struct SensorDetailView: View {
         .onReceive(weather.$revision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
+        // A stay or a light reading written to the history, for the Mac's room.
+        .onReceive(monitor.roomLog.$revision.dropFirst()) { _ in
+            if period == .day, isMacRoom { reloadHistory() }
+        }
         // A session written to the history moves the bands even with no new reading.
         .onReceive(monitor.heater.$sessionsRevision.dropFirst()) { _ in
             if period == .day { reloadHistory() }
         }
-        // So is the headline, when the rule moves to or away from this thermometer.
-        .onReceive(monitor.heater.$configuration.map { $0.isEnabled ? $0.sensorID : nil }.removeDuplicates().dropFirst()) { _ in
+        // So is the headline, when the rule moves to or away from this thermometer, and the Mac's room with the choice.
+        // @Published announces the change before storing it: the reload runs once it is stored.
+        .onReceive(monitor.heater.$configuration.map { [$0.isEnabled ? $0.sensorID : nil, $0.sensorID] }.removeDuplicates()
+            .dropFirst().receive(on: DispatchQueue.main)) { _ in
             if period == .day { reloadHistory() }
         }
     }
@@ -229,6 +245,17 @@ private struct SensorDetailView: View {
             ? try? monitor.heaterActivity(for: sensorID, window: DateInterval(start: period.startDate(relativeTo: chartEnd),
                                                                              end: chartEnd), now: chartEnd)
             : nil
+        // Like the sessions, each on its own: if the stays or the light cannot be read, the charts stay without them.
+        let window = DateInterval(start: period.startDate(relativeTo: chartEnd), end: chartEnd)
+        let showsRoom = period == .day && isMacRoom
+        let roomStays = showsRoom ? try? monitor.presenceIntervals(overlapping: window) : nil
+        stays = roomStays?.compactMap { stay in
+            // A stay still open lasts until now.
+            let end = min(stay.end ?? chartEnd, chartEnd)
+            let start = max(stay.start, window.start)
+            return start < end ? DateInterval(start: start, end: end) : nil
+        } ?? []
+        light = (showsRoom ? try? monitor.lightReadings(in: window) : nil) ?? []
         // Loaded whether or not the weather is on, so turning it on shows them at once; drawn only when it is.
         weatherHours = WeatherKit.weatherWindow(period: period, end: chartEnd, isOutdoor: sensor?.placement == .outdoor)
             .flatMap { try? monitor.weatherHours(startingIn: $0) } ?? []
@@ -416,6 +443,8 @@ private struct HistoryChart: View {
     var extremes: TemperatureExtremes?
     var heaterPeriods: [DateInterval] = []
     var heaterSummary: String?
+    /// Drawn as a strip along the bottom, so they never hide the heater's bands.
+    var presencePeriods: [DateInterval] = []
     /// The axis runs 12 hours past now, the same on every chart of the view so they stay aligned.
     var forecast = false
     var weather: [WeatherLinePoint] = []
@@ -424,6 +453,8 @@ private struct HistoryChart: View {
 
     /// Light enough that the lines and points stay readable on top of it.
     static let heaterTint = Color.orange.opacity(0.14)
+    /// A hue no line uses: the humidity line is blue.
+    static let presenceTint = Color.purple.opacity(0.45)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -447,6 +478,13 @@ private struct HistoryChart: View {
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }
+            if !presencePeriods.isEmpty {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 1).fill(Self.presenceTint).frame(width: 14, height: 4)
+                    Text("Eri vicino al Mac")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
             if !weather.isEmpty {
                 HStack(spacing: 6) {
                     LineSwatch(color: metric.color, dashed: false)
@@ -467,6 +505,12 @@ private struct HistoryChart: View {
                 ForEach(heaterPeriods, id: \.start) { period in
                     RectangleMark(xStart: .value("Acceso dalle", period.start), xEnd: .value("Acceso fino alle", period.end))
                         .foregroundStyle(Self.heaterTint)
+                }
+                ForEach(presencePeriods, id: \.start) { period in
+                    RectangleMark(xStart: .value("Vicino dalle", period.start), xEnd: .value("Vicino fino alle", period.end),
+                                  yStart: .value(metric.title, yDomain.lowerBound),
+                                  yEnd: .value(metric.title, yDomain.lowerBound + (yDomain.upperBound - yDomain.lowerBound) * 0.06))
+                        .foregroundStyle(Self.presenceTint)
                 }
                 ForEach(weather) { point in
                     if let value = metric.value(point.hour) {
@@ -558,6 +602,75 @@ private struct HistoryChart: View {
         case .day: return .dateTime.hour().minute()
         case .month: return .dateTime.day().month(.abbreviated)
         case .year: return .dateTime.month(.abbreviated)
+        }
+    }
+}
+
+/// The light measured by the Mac in its room, under the temperature of that room, on the same time axis.
+private struct LightChart: View {
+    let readings: [LightReading]
+    let end: Date
+    let forecast: Bool
+    @ObservedObject var roomLog: RoomLog
+
+    private var domain: ClosedRange<Date> { WeatherKit.chartDomain(period: .day, end: end, forecast: forecast) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Luce nella stanza · lux").font(.headline)
+            Text(status).font(.caption).foregroundStyle(.secondary)
+            if !readings.isEmpty {
+                Chart {
+                    // One line per run of readings: nights and missed quarters stay empty, a lone reading is a dot.
+                    ForEach(Array(LightReading.runs(readings).enumerated()), id: \.offset) { index, run in
+                        if run.count == 1, let reading = run.first {
+                            PointMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux))
+                                .foregroundStyle(Color.yellow).symbolSize(16)
+                        } else {
+                            ForEach(run, id: \.timestamp) { reading in
+                                AreaMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux),
+                                         series: .value("Tratto", "luce \(index)"))
+                                    .foregroundStyle(Color.yellow.opacity(0.25))
+                                LineMark(x: .value("Data", reading.timestamp), y: .value("Lux", reading.lux),
+                                         series: .value("Tratto", "luce \(index)"))
+                                    .foregroundStyle(Color.yellow)
+                            }
+                        }
+                    }
+                }
+                .chartXScale(domain: domain)
+                .chartYScale(domain: 0...max(readings.map(\.lux).max() ?? 0, 100) * 1.1)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    }
+                }
+                .frame(height: 90)
+            }
+        }
+        // Without readings only the status shows: the card still spans the window like the charts above it.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var status: String {
+        switch roomLog.lightStatus {
+        case .waiting:
+            return "Il sensore del Mac si legge ogni 15 minuti, dall’alba al tramonto."
+        case .recorded(let date):
+            return "Sensore del Mac, ogni 15 minuti dall’alba al tramonto. Ultima lettura alle \(date.formatted(date: .omitted, time: .shortened))."
+        case .night:
+            return "Di notte la luce non si misura: riprende all’alba."
+        case .noLocation:
+            return "Per sapere quando è giorno serve una posizione: in Impostazioni › Meteo premi Usa la posizione del Mac (non serve la chiave)."
+        case .lidClosed:
+            return "Coperchio del Mac chiuso: il sensore è coperto, nessuna lettura."
+        case .unavailable:
+            return "Sensore di luce non disponibile su questo Mac o con questa versione di macOS."
+        case .storageFailed:
+            return "Storico non disponibile: la luce non si può salvare."
         }
     }
 }
