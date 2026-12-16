@@ -93,6 +93,9 @@ final class PresenceMonitor: ObservableObject {
         settingsChanged()
     }
 
+    /// The last moment a chosen device was near; not published, it changes at every tick while the user is near.
+    var lastNear: Date? { tracker.lastNear }
+
     /// The timer that evaluates presence runs while listening.
     var isTicking: Bool { timer != nil }
 

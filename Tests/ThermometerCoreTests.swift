@@ -45,7 +45,10 @@ struct ThermometerCoreTests {
             try sharingPolicy()
             try uploadRequest()
             try uploadAcknowledgement()
-            print("32 test superati.")
+            try sunPosition()
+            try presenceIntervals()
+            try lightReadings()
+            print("35 test superati.")
         } catch {
             fputs("Test fallito: \(error)\n", stderr)
             exit(1)
@@ -127,6 +130,111 @@ struct ThermometerCoreTests {
         try expect(restored.displayName == "Soggiorno" && restored.id == id, "Nome persistente, identità invariata")
         sensor.rename(" \n")
         try expect(sensor.displayName == "LYWSD03MMC", "Nome originale ripristinato dal campo vuoto")
+    }
+
+    /// Reference values from an independent astronomy library (astral), for three latitudes and seasons.
+    static func sunPosition() throws {
+        func utc(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+        let cases: [(String, Double, Double, String, Double)] = [
+            ("Roma", 41.9028, 12.4964, "2026-12-16T11:00:00Z", 24.796),
+            ("Roma", 41.9028, 12.4964, "2026-06-21T10:00:00Z", 66.25),
+            ("Roma", 41.9028, 12.4964, "2026-03-20T06:00:00Z", 7.899),
+            ("Oslo", 59.9139, 10.7522, "2026-12-16T11:00:00Z", 6.849),
+            ("Oslo", 59.9139, 10.7522, "2026-03-20T06:00:00Z", 4.491),
+            ("Sydney", -33.8688, 151.2093, "2026-03-20T06:00:00Z", 25.178),
+            ("Sydney", -33.8688, 151.2093, "2026-06-21T10:00:00Z", -37.673),
+        ]
+        for (name, latitude, longitude, time, expected) in cases {
+            let elevation = SunPosition.elevation(at: utc(time), latitude: latitude, longitude: longitude)
+            try expect(abs(elevation - expected) < 0.25, "Altezza del sole a \(name) alle \(time): \(elevation), attesa \(expected)")
+        }
+        // Sunrise and sunset as almanacs give them: Rome 06:31:33 and 15:39:37 UTC on 16 December 2026.
+        let rome = (latitude: 41.9028, longitude: 12.4964)
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T06:29:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Due minuti prima dell'alba il sole non è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T06:33:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Due minuti dopo l'alba il sole è sorto")
+        try expect(SunPosition.isUp(at: utc("2026-12-16T15:37:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Due minuti prima del tramonto il sole è ancora su")
+        try expect(!SunPosition.isUp(at: utc("2026-12-16T15:41:30Z"), latitude: rome.latitude, longitude: rome.longitude),
+                   "Due minuti dopo il tramonto il sole è tramontato")
+        // Polar night: in Tromsø the sun stays below the horizon all day in mid December.
+        for hour in stride(from: 0, through: 23, by: 1) {
+            let time = utc(String(format: "2026-12-16T%02d:00:00Z", hour))
+            try expect(!SunPosition.isUp(at: time, latitude: 69.6492, longitude: 18.9553), "Notte polare a Tromsø alle \(hour)")
+        }
+    }
+
+    static func presenceIntervals() throws {
+        try withStore { store, url in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            try store.openPresence(at: start)
+            // Opening it again, as after a restart that finds the user still near, changes nothing.
+            try store.openPresence(at: start)
+            let window = DateInterval(start: start.addingTimeInterval(-3_600), duration: 6 * 3_600)
+            var intervals = try store.presenceIntervals(overlapping: window)
+            try expect(intervals == [PresenceInterval(start: start, lastSeen: start, end: nil)], "Permanenza aperta")
+
+            try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(60))
+            try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(120))
+            // A late, older sighting never moves the last one back.
+            try store.touchPresence(startedAt: start, lastSeen: start.addingTimeInterval(90))
+            intervals = try store.presenceIntervals(overlapping: window)
+            try expect(intervals.first?.lastSeen == start.addingTimeInterval(120) && intervals.first?.end == nil,
+                       "Ultimo momento visto aggiornato, permanenza ancora aperta")
+
+            let end = start.addingTimeInterval(45 * 60)
+            try store.closePresence(startedAt: start, at: end)
+            // A second close keeps the first end, and a sighting after the close is ignored.
+            try store.closePresence(startedAt: start, at: end.addingTimeInterval(600))
+            try store.touchPresence(startedAt: start, lastSeen: end.addingTimeInterval(900))
+            intervals = try store.presenceIntervals(overlapping: window)
+            try expect(intervals == [PresenceInterval(start: start, lastSeen: end, end: end)],
+                       "Permanenza chiusa una volta sola, alla fine data")
+
+            // An interval left open by a crash closes at its last sighting when the app starts again.
+            let second = start.addingTimeInterval(3 * 3_600)
+            try store.openPresence(at: second)
+            try store.touchPresence(startedAt: second, lastSeen: second.addingTimeInterval(300))
+            let reopened = try HistoryStore(url: url)
+            let closed = try reopened.closeOpenPresence()
+            try expect(closed == 1, "Una permanenza rimasta aperta")
+            let closedAgain = try reopened.closeOpenPresence()
+            try expect(closedAgain == 0, "Nessuna permanenza da chiudere la seconda volta")
+            intervals = try reopened.presenceIntervals(overlapping: window)
+            try expect(intervals.count == 2 && intervals[1] == PresenceInterval(start: second, lastSeen: second.addingTimeInterval(300),
+                                                                                  end: second.addingTimeInterval(300)),
+                       "La permanenza interrotta finisce all'ultimo momento visto")
+
+            // Only intervals that touch the window, oldest first: one ending before it or starting after it is left out.
+            let narrow = DateInterval(start: start.addingTimeInterval(30 * 60), end: start.addingTimeInterval(2 * 3_600))
+            let inNarrow = try reopened.presenceIntervals(overlapping: narrow)
+            try expect(inNarrow == [intervals[0]], "Solo le permanenze nella finestra")
+            let inBetween = try reopened.presenceIntervals(overlapping: DateInterval(start: end, end: second))
+            try expect(inBetween.isEmpty, "Estremi esclusi")
+            let open = start.addingTimeInterval(5 * 3_600)
+            try reopened.openPresence(at: open)
+            let late = DateInterval(start: open.addingTimeInterval(3_600), duration: 3_600)
+            let inLate = try reopened.presenceIntervals(overlapping: late)
+            try expect(inLate.map(\.start) == [open], "Una permanenza aperta copre la finestra successiva al suo inizio")
+        }
+    }
+
+    static func lightReadings() throws {
+        try withStore { store, _ in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            try store.recordLight(300, at: start.addingTimeInterval(900))
+            try store.recordLight(120.5, at: start)
+            try store.recordLight(4_000, at: start.addingTimeInterval(1_800))
+            // The same quarter read again keeps the latest value.
+            try store.recordLight(310, at: start.addingTimeInterval(900))
+            let all = try store.lightReadings(in: DateInterval(start: start, duration: 1_800))
+            try expect(all == [LightReading(timestamp: start, lux: 120.5), LightReading(timestamp: start.addingTimeInterval(900), lux: 310),
+                               LightReading(timestamp: start.addingTimeInterval(1_800), lux: 4_000)],
+                       "Letture della luce in ordine, estremi inclusi, l'ultima per quarto")
+            let inside = try store.lightReadings(in: DateInterval(start: start.addingTimeInterval(1), duration: 900))
+            try expect(inside.map(\.lux) == [310], "Solo le letture nell'intervallo")
+        }
     }
 
     static func withStore(_ body: (HistoryStore, URL) throws -> Void) throws {

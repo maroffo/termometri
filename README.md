@@ -116,6 +116,11 @@ DIRIGERA, la durata massima attuale più 5 minuti dall’inizio o la fine della 
 oraria: vale per un’accensione rimasta aperta nello storico e per una chiusa solo al
 risveglio del Mac, dopo uno spegnimento non riuscito prima dello stop.
 
+Il termometro scelto per il termoventilatore, anche con la regola spenta, è quello della
+stanza del Mac: nei suoi grafici delle 24 ore di temperatura e umidità una striscia blu in
+basso segna quando eri vicino al Mac, e sotto la temperatura compare la luce misurata dal
+Mac nella stanza (vedi **Presenza e luce**).
+
 Sui termometri esterni, con Apple Meteo attivo (Impostazioni › **Meteo**), i grafici delle
 24 ore di temperatura e umidità mostrano anche i valori orari di Apple Meteo, come linea
 grigia tratteggiata, e l’asse del tempo continua per 12 ore dopo adesso: una riga verticale
@@ -249,7 +254,8 @@ aggiornamento riuscito; l’errore NOT_ENABLED indica dove spuntare WeatherKit.
 cancella dal Portachiavi e disattiva il meteo.
 
 Ogni ora ricevuta viene salvata nello storico locale con temperatura, umidità,
-nuvolosità, vento, pioggia, la posizione e l’ora della richiesta; una richiesta successiva
+nuvolosità, vento, pioggia, indice UV, la posizione e l’ora della richiesta; le ore salvate
+prima dell’indice UV lo hanno vuoto. Una richiesta successiva
 sostituisce le ore che riceve di nuovo. Un’ora scritta prima della sua fine era almeno in
 parte una previsione; una scritta dopo è un valore a posteriori. Nota: il contratto dell’Apple Developer Program (allegato 8,
 §1.6) consente di conservare i dati di WeatherKit solo in modo temporaneo; valuta se lo
@@ -444,6 +450,26 @@ mentre è aperto e il Mac è sveglio.
 L’API locale del DIRIGERA non è documentata da IKEA: un aggiornamento dell’hub
 può cambiarla. Richieste e risposte sono state verificate con il firmware 2.975.4.
 
+## Presenza e luce
+
+Termometri salva nello storico quando sei vicino al Mac e quanta luce c’è nella stanza,
+per capire col tempo quanto scaldano le persone e il sole.
+
+La presenza è quella della sezione **Presenza**: per ogni permanenza vicino al Mac
+restano l’inizio e l’ultimo momento in cui un dispositivo scelto era vicino, che diventa
+la fine quando arriva l’assenza (il ritardo non viene contato). Senza dispositivi scelti
+non si salva nulla. Se il Mac si spegne di colpo o l’app si chiude in modo anomalo, la
+permanenza rimasta aperta finisce all’ultimo momento registrato, aggiornato ogni minuto.
+
+La luce viene dal sensore di luminosità dei MacBook, in lux, ogni 15 minuti dall’alba
+al tramonto; alba e tramonto si calcolano dalla posizione impostata per Apple Meteo, che
+quindi serve anche con il meteo disattivato. Il sensore misura la luce dove si trova il
+Mac, lampade comprese, e funziona anche a schermo spento; con il coperchio chiuso è
+coperto e non si legge. macOS fornisce il valore vero solo attraverso una funzione di
+IOKit non documentata da Apple, cercata per nome: se un aggiornamento la toglie o la
+cambia, Termometri smette di salvare la luce e lo dice sotto il grafico, e il resto
+continua a funzionare. Su un Mac senza sensore la luce non si salva.
+
 ## Dati locali
 
 Le ultime misure, i nomi, la posizione Interno/Esterno e la configurazione
@@ -458,7 +484,8 @@ presenta quel certificato. Senza questo elemento il DIRIGERA risulta non abbinat
 Le preferenze, alla voce `dirigera.v1`, tengono la presa scelta e una copia di
 indirizzo e impronta da mostrare, riallineata al Portachiavi a ogni avvio.
 Alla voce `presence.v1` ci sono identificativi e nomi dei dispositivi scelti per la
-presenza, la soglia e il ritardo; i segnali non vengono salvati. Alla voce
+presenza, la soglia e il ritardo; i segnali non vengono salvati, le permanenze vicino al
+Mac sì, nello storico. Alla voce
 `heaterRule.v1` ci sono le impostazioni della regola e alla voce `heaterRuleState.v1`
 il suo stato: la presa seguita, le prese seguite finora (Termometri cancella solo le
 scene di queste), l’accensione in corso della regola o a mano con il ritardo della sua
@@ -471,8 +498,9 @@ Team ID, Services ID, ID della chiave, la posizione arrotondata, se il meteo è 
 l’ora dell’ultimo aggiornamento riuscito.
 
 Tutte le letture storiche, le accensioni del termoventilatore (tabella
-`heater_sessions`) e le ore di Apple Meteo (tabella `weather_hours`) sono conservate,
-senza cancellazioni automatiche, in:
+`heater_sessions`), le ore di Apple Meteo (tabella `weather_hours`), le permanenze vicino
+al Mac (tabella `presence_intervals`) e la luce della stanza (tabella `light_readings`)
+sono conservate, senza cancellazioni automatiche e senza essere inviate, in:
 
 ```text
 ~/Library/Application Support/Termometri/history.sqlite
@@ -497,13 +525,16 @@ condivisione PWSweather (con il termometro proposto nel menu), sezioni delle Imp
 richiesta, risposte ed errori, orari delle richieste, ore nello storico, asse del tempo
 con la previsione, chiave nel Portachiavi, posizione), collegamento al DIRIGERA (PKCE, richieste, impronta del certificato,
 abbinamento, scelta della presa, comandi alla presa, scene di sicurezza), presenza (media del
-segnale, soglia, ritardo di assenza, scelta dei dispositivi), regola del termoventilatore
+segnale, soglia, ritardo di assenza, scelta dei dispositivi), registro della stanza
+(permanenze, luce dall’alba al tramonto, coperchio chiuso, sensore assente, riavvio),
+altezza del sole, regola del termoventilatore
 (tabella di decisione, sessioni nello storico, sfondo e riepilogo delle accensioni nei
 grafici) e automazione (scene prima di accendere, comandi falliti, ripresa dopo un riavvio,
 interventi a mano, stop e uscita, menu del termometro).
 Le richieste HTTP dei test vengono intercettate localmente con URLProtocol;
 il Portachiavi e le preferenze sono sostituiti in memoria; i test della presenza ricevono
-avvistamenti finti, senza Bluetooth;
+avvistamenti finti, senza Bluetooth; quelli del registro della stanza una presenza, un
+sensore di luce e un orologio finti;
 quelli dell’automazione usano un DIRIGERA finto e uno storico in un file temporaneo,
 quelli di Apple Meteo un client WeatherKit finto e chiavi create sul momento.
 I test non inviano dati reali, non leggono né modificano il Portachiavi del Mac e

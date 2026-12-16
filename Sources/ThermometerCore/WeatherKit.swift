@@ -58,15 +58,18 @@ public struct WeatherHour: Equatable, Sendable {
     public let cloudCover: Double?
     public let windSpeed: Double?
     public let precipitation: Double?
+    /// Apple's UV index, 0 at night; nil in hours saved before it was recorded.
+    public let uvIndex: Double?
 
     public init(start: Date, temperature: Double, humidity: Double, cloudCover: Double?, windSpeed: Double?,
-                precipitation: Double?) {
+                precipitation: Double?, uvIndex: Double? = nil) {
         self.start = start
         self.temperature = temperature
         self.humidity = humidity
         self.cloudCover = cloudCover
         self.windSpeed = windSpeed
         self.precipitation = precipitation
+        self.uvIndex = uvIndex
     }
 }
 
@@ -186,6 +189,7 @@ public enum WeatherKit {
                 let cloudCover: Double?
                 let windSpeed: Double?
                 let precipitationAmount: Double?
+                let uvIndex: Double?
             }
             let forecastHourly: Forecast?
         }
@@ -200,7 +204,7 @@ public enum WeatherKit {
             }
             return WeatherHour(start: start, temperature: hour.temperature, humidity: hour.humidity * 100,
                                cloudCover: hour.cloudCover.map { $0 * 100 }, windSpeed: hour.windSpeed,
-                               precipitation: hour.precipitationAmount)
+                               precipitation: hour.precipitationAmount, uvIndex: hour.uvIndex)
         }
         .sorted { $0.start < $1.start }
     }

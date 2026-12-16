@@ -245,9 +245,9 @@ struct WeatherKitTests {
     static let sample = """
         {"forecastHourly": {"name": "HourlyForecast", "metadata": {"expireTime": "2026-12-10T16:20:00Z"}, "hours": [
           {"forecastStart": "2026-12-10T16:00:00Z", "temperature": 9.5, "humidity": 0.8, "cloudCover": 0.25,
-           "windSpeed": 7.2, "precipitationAmount": 0.4, "conditionCode": "Cloudy"},
+           "windSpeed": 7.2, "precipitationAmount": 0.4, "uvIndex": 2, "conditionCode": "Cloudy"},
           {"forecastStart": "2026-12-10T15:00:00Z", "temperature": 10.25, "humidity": 0.75, "cloudCover": 1,
-           "windSpeed": 5, "precipitationAmount": 0},
+           "windSpeed": 5, "precipitationAmount": 0, "uvIndex": 0},
           {"forecastStart": "2026-12-10T17:00:00.000Z", "temperature": -1.5, "humidity": 0.9}
         ]}}
         """
@@ -263,8 +263,9 @@ struct WeatherKitTests {
         try expect(first.temperature == 10.25 && first.humidity == 75 && first.cloudCover == 100 && first.windSpeed == 5
                    && first.precipitation == 0, "Unità: °C, umidità e nuvolosità in percentuale, km/h, mm")
         try expect(hours[1].humidity == 80 && hours[1].cloudCover == 25 && hours[1].precipitation == 0.4, "Seconda ora")
+        try expect(first.uvIndex == 0 && hours[1].uvIndex == 2, "Indice UV letto così com'è, zero compreso")
         try expect(hours[2].temperature == -1.5 && hours[2].cloudCover == nil && hours[2].windSpeed == nil
-                   && hours[2].precipitation == nil, "Dati extra mancanti restano vuoti")
+                   && hours[2].precipitation == nil && hours[2].uvIndex == nil, "Dati extra mancanti restano vuoti")
     }
 
     static func responseErrors() throws {
@@ -334,7 +335,7 @@ struct WeatherKitTests {
         // Every field differs from the others, so a column read or written in the wrong place shows.
         let first: [WeatherHour] = [0.0, 1.0, 2.0].map { (offset: Double) -> WeatherHour in
             WeatherHour(start: hour(offset), temperature: 10 + offset, humidity: 70 + offset, cloudCover: 50 + offset,
-                        windSpeed: 3 + offset, precipitation: 0.4 + offset)
+                        windSpeed: 3 + offset, precipitation: 0.4 + offset, uvIndex: 6 + offset)
         }
         do {
             let store = try HistoryStore(url: url)
@@ -342,11 +343,12 @@ struct WeatherKitTests {
             let updated = [WeatherHour(start: hour(2), temperature: 8, humidity: 90, cloudCover: nil, windSpeed: nil,
                                        precipitation: nil),
                            WeatherHour(start: hour(3), temperature: 7, humidity: 95, cloudCover: 100, windSpeed: 12,
-                                       precipitation: 1.5)]
+                                       precipitation: 1.5, uvIndex: 0)]
             try store.saveWeatherHours(updated, location: location, fetchedAt: hour(2.5))
             let all = try store.weatherHours(startingIn: DateInterval(start: hour(0), end: hour(3)))
             try expect(all == [first[0], first[1]] + updated, "Ore sovrascritte dall'ultima richiesta, ogni campo al suo posto")
-            try expect(all[2].cloudCover == nil && all[3].precipitation == 1.5, "Dati extra salvati anche vuoti")
+            try expect(all[2].cloudCover == nil && all[2].uvIndex == nil && all[3].precipitation == 1.5 && all[3].uvIndex == 0,
+                       "Dati extra salvati anche vuoti")
             let inside = try store.weatherHours(startingIn: DateInterval(start: hour(1), end: hour(2)))
             try expect(inside.map(\.start) == [hour(1), hour(2)], "Solo le ore dell'intervallo, estremi compresi")
         }
@@ -367,6 +369,7 @@ struct WeatherKitTests {
         try expect(rows.map { $0.3 } == [hour(0.5), hour(0.5), hour(2.5), hour(2.5)].map(\.timeIntervalSince1970),
                    "Ora della richiesta: dice se il valore è una previsione o arrivato dopo")
         try legacyHistoryGainsWeather()
+        try legacyWeatherGainsUVIndex()
         try failedSaveWritesNothing()
     }
 
@@ -414,6 +417,36 @@ struct WeatherKitTests {
                                                 precipitation: nil)], location: location, fetchedAt: now)
         let saved = try store.weatherHours(startingIn: DateInterval(start: now, duration: 1))
         try expect(saved.count == 1, "Uno storico senza tabella meteo la riceve all'apertura")
+    }
+
+    /// A weather table written before the UV index gains the column on opening; its hours stay as they were.
+    static func legacyWeatherGainsUVIndex() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("legacy-uv-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        var database: OpaquePointer?
+        try expect(sqlite3_open(url.path, &database) == SQLITE_OK, "Storico vecchio creato")
+        let legacy = """
+            CREATE TABLE weather_hours (hour REAL NOT NULL PRIMARY KEY, latitude REAL NOT NULL, longitude REAL NOT NULL,
+                temperature REAL NOT NULL, humidity REAL NOT NULL, cloud_cover REAL, wind_speed REAL, precipitation REAL,
+                fetched_at REAL NOT NULL) WITHOUT ROWID;
+            INSERT INTO weather_hours VALUES (\(now.timeIntervalSince1970), 1, 2, 9.5, 80, 25, 7.2, 0.4, \(now.timeIntervalSince1970));
+            """
+        try expect(sqlite3_exec(database, legacy, nil, nil, nil) == SQLITE_OK, "Tabella meteo senza indice UV")
+        sqlite3_close(database)
+        let old = WeatherHour(start: now, temperature: 9.5, humidity: 80, cloudCover: 25, windSpeed: 7.2, precipitation: 0.4)
+        let store = try HistoryStore(url: url)
+        let kept = try store.weatherHours(startingIn: DateInterval(start: now, duration: 1))
+        try expect(kept == [old] && kept[0].uvIndex == nil, "Le ore già salvate restano, senza indice UV")
+        let location = try unwrap(WeatherKitLocation(latitude: 1, longitude: 2), "Coordinate valide")
+        let next = WeatherHour(start: now.addingTimeInterval(3600), temperature: 8, humidity: 85, cloudCover: nil, windSpeed: nil,
+                               precipitation: nil, uvIndex: 3)
+        try store.saveWeatherHours([next], location: location, fetchedAt: now)
+        // Opening it again finds the column there and leaves everything as it is.
+        let reopened = try HistoryStore(url: url)
+        let all = try reopened.weatherHours(startingIn: DateInterval(start: now, duration: 3600))
+        try expect(all == [old, next], "La colonna nuova si riempie dalle ore successive")
     }
 
     static func chartDomain() throws {
