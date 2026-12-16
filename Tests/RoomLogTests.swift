@@ -63,6 +63,13 @@ private final class Rig {
     /// Renames a table away through a second connection, so the log's writes to it fail until `restore`.
     func hide(_ table: String) throws { try execute("ALTER TABLE \(table) RENAME TO hidden_\(table)") }
     func restore(_ table: String) throws { try execute("ALTER TABLE hidden_\(table) RENAME TO \(table)") }
+    /// Makes every change to a stay fail, through a second connection, until `allowStayChanges`: new stays still go in.
+    func refuseStayChanges() throws {
+        try execute("CREATE TRIGGER refuse BEFORE UPDATE ON presence_intervals BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    }
+    func allowStayChanges() throws { try execute("DROP TRIGGER refuse") }
+    /// What another copy of the app does when it starts: ends every open stay at its last sighting.
+    func closeStaysElsewhere() throws { try execute("UPDATE presence_intervals SET ended_at = last_seen WHERE ended_at IS NULL") }
 
     private func execute(_ sql: String) throws {
         var database: OpaquePointer?
@@ -89,6 +96,8 @@ struct RoomLogTests {
             try stayFromArrivalToLastSighting()
             try newStayWithoutSeenAbsence()
             try restartClosesLeftovers()
+            try leftoversClosedOnceTheHistoryAllows()
+            try stayClosedElsewhereStartsAgain()
             try quitClosesTheStay()
             try noDevicesNoStays()
             try missingStoreRetries()
@@ -100,6 +109,10 @@ struct RoomLogTests {
             try arrivalAtTheLastLookBeforeSleep()
             try shortSleepWithNobodyNear()
             try lastMinuteBeforeSleep()
+            try sleepNoticeKeepsTheStayOpen()
+            try sightingsAfterTheSleepNotice()
+            try clockBackThenSleep()
+            try reopenFromTheLookBefore()
             try gapThreshold()
             try deselectEndsAtLastSighting()
             try clockBackKeepsTheLastSighting()
@@ -119,7 +132,7 @@ struct RoomLogTests {
             try await sensorProblemsWaitForTheNextQuarter()
             try await lightWithoutStore()
             try await failedLightWrite()
-            print("33 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
+            print("39 test del registro della stanza superati, niente Bluetooth, sensore o posizione veri.")
         } catch {
             fputs("Test del registro della stanza fallito: \(error)\n", stderr)
             exit(1)
@@ -166,13 +179,13 @@ struct RoomLogTests {
         rig.now = at(120)
         rig.presence.lastNear = at(120)
         log.syncPresence()
-        // Away and back between two looks: the log only sees a stay that began later.
-        rig.now = at(2_000)
-        rig.presence = .init(isPresent: true, since: at(1_990), lastNear: at(2_000))
+        // Away and back between two looks, less than five minutes apart: the log only sees a stay that began later.
+        rig.now = at(240)
+        rig.presence = .init(isPresent: true, since: at(230), lastNear: at(240))
         log.syncPresence()
         let stays = try rig.stays()
         try check(stays == [PresenceInterval(start: at(0), lastSeen: at(120), end: at(120)),
-                            PresenceInterval(start: at(1_990), lastSeen: at(2_000), end: nil)],
+                            PresenceInterval(start: at(230), lastSeen: at(240), end: nil)],
                   "La prima permanenza finisce all'ultimo momento registrato, la seconda si apre: \(stays)")
     }
 
@@ -186,6 +199,57 @@ struct RoomLogTests {
         log.start()
         try check(try rig.stays() == [PresenceInterval(start: at(-3_600), lastSeen: at(-1_800), end: at(-1_800))],
                   "Una permanenza lasciata aperta da un'uscita improvvisa finisce all'ultimo momento visto")
+    }
+
+    /// Stays a crash left open that the history refuses to end at launch are ended at a later look; until then no stay
+    /// opens, so none is ended by mistake.
+    @MainActor
+    static func leftoversClosedOnceTheHistoryAllows() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        try rig.store?.openPresence(at: at(-600))
+        try rig.store?.touchPresence(startedAt: at(-600), lastSeen: at(-300))
+        try rig.refuseStayChanges()
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        try check(try rig.stays() == [PresenceInterval(start: at(-600), lastSeen: at(-300), end: nil)],
+                  "Finché quelle rimaste aperte non si chiudono, nessuna permanenza si apre: \(try rig.stays())")
+        try rig.allowStayChanges()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(-600), lastSeen: at(-300), end: at(-300)),
+                            PresenceInterval(start: at(0), lastSeen: at(60), end: nil)],
+                  "La permanenza rimasta aperta si chiude al controllo dopo, poi si apre quella in corso: \(stays)")
+    }
+
+    /// Another copy of the app ended the stay: the log lets it go, and the next sighting starts a new one from the look
+    /// that found it ended.
+    @MainActor
+    static func stayClosedElsewhereStartsAgain() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        try rig.closeStaysElsewhere()
+        rig.now = at(120)
+        rig.presence.lastNear = at(120)
+        log.syncPresence()
+        rig.now = at(180)
+        rig.presence.lastNear = at(180)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(0), lastSeen: at(60), end: at(60)),
+                            PresenceInterval(start: at(120), lastSeen: at(180), end: nil)],
+                  "Una permanenza chiusa altrove riparte dal controllo che lo ha scoperto: \(stays)")
     }
 
     @MainActor
@@ -433,6 +497,105 @@ struct RoomLogTests {
         try check(stays == [PresenceInterval(start: at(0), lastSeen: at(110), end: at(110)),
                             PresenceInterval(start: at(3_700), lastSeen: at(3_700), end: nil)],
                   "La permanenza prima del sonno arriva all'ultimo avvistamento: \(stays)")
+    }
+
+    /// The sleep notice only writes the last sighting: the stay stays open, and after a short sleep the same row goes on.
+    @MainActor
+    static func sleepNoticeKeepsTheStayOpen() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(50)
+        rig.presence.lastNear = at(50)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(50), end: nil)],
+                  "Dopo l'avviso di sonno la permanenza resta aperta: \(try rig.stays())")
+        rig.now = at(120)
+        rig.presence.lastNear = at(120)
+        log.syncPresence()
+        try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(120), end: nil)],
+                  "Dopo un sonno breve continua la stessa permanenza: \(try rig.stays())")
+    }
+
+    /// The presence check still hears devices for a moment after the sleep notice: at wake those sightings, from before the
+    /// gap, open nothing, whether the notice wrote a sighting or had none new to write, up to a minute after it; a device
+    /// heard after the wake reopens the stay from the look before.
+    @MainActor
+    static func sightingsAfterTheSleepNotice() throws {
+        for (notice, lastBefore, heardAfter) in [(110.0, 110.0, 112.0), (119, 60, 121), (110, 110, 170)] {
+            let rig = try Rig(now: at(0))
+            defer { rig.removeFiles() }
+            let log = rig.makeLog()
+            log.start()
+            rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+            log.presenceChanged()
+            rig.now = at(60)
+            rig.presence.lastNear = at(60)
+            log.syncPresence()
+            rig.now = at(notice)
+            rig.presence.lastNear = at(lastBefore)
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+            rig.presence.lastNear = at(heardAfter)
+            rig.now = at(500)
+            log.syncPresence()
+            try check(try rig.stays() == [PresenceInterval(start: at(0), lastSeen: at(lastBefore), end: at(lastBefore))],
+                      "Gli avvistamenti di dopo l'avviso di sonno delle \(notice) non riaprono la permanenza: \(try rig.stays())")
+            rig.now = at(560)
+            rig.presence.lastNear = at(555)
+            log.syncPresence()
+            try check(try rig.stays().last == PresenceInterval(start: at(500), lastSeen: at(555), end: nil),
+                      "Un avvistamento dopo il risveglio la riapre: \(try rig.stays())")
+        }
+    }
+
+    /// After the clock went back, the stay's last sighting is later than the last look before the gap: at wake that
+    /// sighting, repeated by the presence check, opens nothing.
+    @MainActor
+    static func clockBackThenSleep() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(240)
+        rig.presence.lastNear = at(240)
+        log.syncPresence()
+        rig.now = at(40)
+        log.syncPresence()
+        rig.now = at(400)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(0), lastSeen: at(240), end: at(240))],
+                  "Nessuna permanenza dall'ultimo avvistamento scritto prima del buco: \(stays)")
+    }
+
+    /// Heard again only two looks after the wake: the stay reopens from the look before that sighting, not from the wake.
+    @MainActor
+    static func reopenFromTheLookBefore() throws {
+        let rig = try Rig(now: at(0))
+        defer { rig.removeFiles() }
+        let log = rig.makeLog()
+        log.start()
+        rig.presence = .init(isPresent: true, since: at(0), lastNear: at(0))
+        log.presenceChanged()
+        rig.now = at(60)
+        rig.presence.lastNear = at(60)
+        log.syncPresence()
+        for look in [420.0, 480] {
+            rig.now = at(look)
+            log.syncPresence()
+        }
+        rig.now = at(540)
+        rig.presence.lastNear = at(535)
+        log.syncPresence()
+        let stays = try rig.stays()
+        try check(stays == [PresenceInterval(start: at(0), lastSeen: at(60), end: at(60)),
+                            PresenceInterval(start: at(480), lastSeen: at(535), end: nil)],
+                  "La permanenza riparte dal controllo prima dell'avvistamento: \(stays)")
     }
 
     /// Five minutes between two looks are not a gap; a second more is.

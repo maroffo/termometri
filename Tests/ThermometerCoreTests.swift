@@ -239,6 +239,20 @@ struct ThermometerCoreTests {
             let late = DateInterval(start: open.addingTimeInterval(3_600), duration: 3_600)
             let inLate = try reopened.presenceIntervals(overlapping: late)
             try expect(inLate.map(\.start) == [open], "Una permanenza aperta copre la finestra successiva al suo inizio")
+
+            // Each write changes only the stay it names, even with another one open; a stay never opened is left alone.
+            let other = open.addingTimeInterval(600)
+            try reopened.openPresence(at: other)
+            try reopened.touchPresence(startedAt: open, lastSeen: open.addingTimeInterval(1_200))
+            try reopened.closePresence(startedAt: open, at: open.addingTimeInterval(1_200))
+            let both = try reopened.presenceIntervals(overlapping: DateInterval(start: open, duration: 3_600))
+            try expect(both == [PresenceInterval(start: open, lastSeen: open.addingTimeInterval(1_200), end: open.addingTimeInterval(1_200)),
+                                PresenceInterval(start: other, lastSeen: other, end: nil)],
+                       "Avvistamento e chiusura cambiano solo la loro permanenza: \(both)")
+            let never = open.addingTimeInterval(300)
+            let touchedNever = try reopened.touchPresence(startedAt: never, lastSeen: open.addingTimeInterval(1_800))
+            let closedNever = try reopened.closePresence(startedAt: never, at: open.addingTimeInterval(1_800))
+            try expect(!touchedNever && !closedNever, "Una permanenza mai aperta non cambia nulla e lo dice")
         }
     }
 
@@ -264,6 +278,10 @@ struct ThermometerCoreTests {
             try expect(runs.map { $0.map(\.lux) } == [[10, 20, 30], [40], [50, 60]],
                        "Letture divise dove manca almeno un quarto d'ora: \(runs.map { $0.map(\.lux) })")
             try expect(LightReading.runs([]).isEmpty, "Nessuna lettura, nessuna linea")
+            // Twenty minutes apart is still one line; a second more breaks it.
+            let edge = { (seconds: Double) in [LightReading(timestamp: start, lux: 1), LightReading(timestamp: start.addingTimeInterval(seconds), lux: 2)] }
+            try expect(LightReading.runs(edge(1_200)).count == 1 && LightReading.runs(edge(1_201)).count == 2,
+                       "Linea spezzata solo oltre venti minuti")
         }
     }
 

@@ -70,12 +70,18 @@ final class RoomLog: ObservableObject {
     /// gap) and the last sighting written for it.
     private var openStay: (start: Date, since: Date, lastSeen: Date)?
     private var lastLook: Date?
-    /// The last gap between two looks: a stay the presence check carried across it starts again at its end.
+    /// The last gap between two looks, or since the last sighting of a stay the history no longer had open: a stay the
+    /// presence check carried across it starts again at its end.
     private var gap: (from: Date, to: Date)?
-    /// The last sighting of the stay a gap ended: a new one needs a sighting after it.
+    /// The last sighting of the stay a gap ended: a new one needs a sighting more than a minute after it.
     private var carriedEnd: Date?
+    /// When the Mac last said it was going to sleep or shutting down: the presence check may still hear a device for a
+    /// moment after it, before the gap.
+    private var lastNotice: Date?
     private var lightQuarter: Date?
     private var isReadingLight = false
+    /// Whether the stays a crash left open are ended: until then no stay opens, so none of this log's is ended with them.
+    private var leftoversClosed = false
 
     init(environment: Environment) {
         self.environment = environment
@@ -86,11 +92,7 @@ final class RoomLog: ObservableObject {
     func start() {
         guard !isRunning else { return }
         isRunning = true
-        do {
-            try environment.store()?.closeOpenPresence()
-        } catch {
-            logger.error("Chiusura delle permanenze rimaste aperte non riuscita: \(String(describing: error), privacy: .public)")
-        }
+        closeLeftovers()
         let timer = Timer(timeInterval: Self.lookInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.tick() }
         }
@@ -128,7 +130,7 @@ final class RoomLog: ObservableObject {
         if let lastLook, now.timeIntervalSince(lastLook) > Self.longestGap { gap = (lastLook, now) }
         lastLook = now
         let presence = environment.presence()
-        guard let store = environment.store() else { return }
+        guard let store = environment.store(), closeLeftovers() else { return }
         do {
             if let stay = openStay {
                 let same = presence.isPresent && presence.since == stay.since
@@ -152,19 +154,41 @@ final class RoomLog: ObservableObject {
                 revision += 1
             }
             if presence.isPresent, let stay = openStay, let lastNear = presence.lastNear, lastNear > stay.lastSeen {
-                if try !store.touchPresence(startedAt: stay.start, lastSeen: lastNear) { reportDrift() }
-                openStay = (stay.start, stay.since, lastNear)
+                if try store.touchPresence(startedAt: stay.start, lastSeen: lastNear) {
+                    openStay = (stay.start, stay.since, lastNear)
+                } else {
+                    // The history no longer has it open: let it go as a gap would, so a later sighting starts a new one.
+                    reportDrift()
+                    openStay = nil
+                    gap = (stay.lastSeen, now)
+                }
             }
         } catch {
             logger.error("Registrazione della presenza non riuscita: \(String(describing: error), privacy: .public)")
         }
     }
 
+    /// Ends the stays a crash left open; one that failed is tried again at the next look.
+    @discardableResult
+    private func closeLeftovers() -> Bool {
+        guard !leftoversClosed, let store = environment.store() else { return leftoversClosed }
+        do {
+            try store.closeOpenPresence()
+            leftoversClosed = true
+        } catch {
+            logger.error("Chiusura delle permanenze rimaste aperte non riuscita: \(String(describing: error), privacy: .public)")
+        }
+        return leftoversClosed
+    }
+
     /// Where a stay the presence check reports begins. One that began inside the gap was seen by the check, awake. One
-    /// carried across the gap begins again only once a device is heard after the stay the gap ended, from the look before.
+    /// carried across the gap begins again only once a device is heard after the wake, from the look before. Waiting a
+    /// minute past the latest of the gap's start, the sleep notice and the ended stay's last sighting leaves out what the
+    /// check heard just before sleeping.
     private func stayStart(_ since: Date, _ presence: Presence, _ previousLook: Date?) -> Date? {
         guard let gap, since <= gap.from else { return since }
-        guard let lastNear = presence.lastNear, lastNear > (carriedEnd ?? gap.from) else { return nil }
+        let quietUntil = max(gap.from, lastNotice ?? gap.from, carriedEnd ?? gap.from) + Self.lookInterval
+        guard let lastNear = presence.lastNear, lastNear > quietUntil else { return nil }
         return max(gap.to, previousLook ?? gap.to)
     }
 
@@ -178,6 +202,7 @@ final class RoomLog: ObservableObject {
     /// its last sighting. The quit that follows a shutdown ends it; if the app is killed instead, the next launch ends it at
     /// that sighting.
     func saveLastSighting() {
+        lastNotice = environment.now()
         guard let stay = openStay, let lastNear = environment.presence().lastNear, lastNear > stay.lastSeen else { return }
         do {
             if try environment.store()?.touchPresence(startedAt: stay.start, lastSeen: lastNear) == false { reportDrift() }
